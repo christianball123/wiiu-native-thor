@@ -9,6 +9,8 @@
 //     --no-code-cache                  do not translate ahead what the game used last time
 //   wiiu-run --list <out.json> [--games-dir <dir>]... [--icons <dir>]
 //                                      writes the games found (and their icons as .tga) for the launcher
+//   wiiu-run --packs <title id> <out.txt>
+//                                      writes the game's graphic packs and patches, with their options, for the launcher
 //
 // The emulator core is Fractal (dfdx047/Fractal, the Android Wii U emulator forked from Cemu) built for Linux arm64; this file
 // is the frontend that the Android app's Kotlin and JNI code are on the phone.
@@ -64,6 +66,7 @@ namespace
 		bool codeCache = true;
 		std::string graphics = "fast"; // fast: Fractal's GPU shortcuts on; accurate: off (less flicker, a little slower)
 		std::string listOut, iconsDir;
+		std::string packsTid, packsOut;
 	} g_opt;
 
 	std::atomic_bool g_quit = false;
@@ -1014,6 +1017,75 @@ namespace
 	}
 }
 
+namespace
+{
+	// ---- graphic packs and patches: the launcher's "Patches" page ----
+	// launcher.ini: <tid>.pack:<pack path>=1|0 (on/off) and <tid>.packpreset:<pack path>|<category>=<preset name>
+	std::string pack_field(std::string v)
+	{
+		for (char& c : v)
+			if (c == '\t' || c == '\n' || c == '\r')
+				c = ' ';
+		return v;
+	}
+
+	int list_packs()
+	{
+		init_emulator();
+		GraphicPack2::LoadAll();
+		const uint64 tid = std::stoull(g_opt.packsTid, nullptr, 16);
+		std::string out;
+		for (const auto& gp : GraphicPack2::GetGraphicPacks())
+		{
+			if (!gp->ContainsTitleId(tid))
+				continue;
+			out += fmt::format("P\t{}\t{}\t{}\t{}\n", pack_field(gp->GetVirtualPath()), pack_field(gp->GetName()), gp->IsDefaultEnabled() ? 1 : 0,
+				pack_field(gp->GetDescription()));
+			std::vector<std::string> order;
+			auto cats = gp->GetCategorizedPresets(order);
+			for (const auto& cat : order)
+			{
+				auto it = cats.find(cat);
+				if (it == cats.end() || it->second.empty())
+					continue;
+				out += fmt::format("C\t{}\t{}\n", pack_field(cat), pack_field(gp->GetActivePreset(cat)));
+				for (const auto& preset : it->second)
+					out += fmt::format("O\t{}\n", pack_field(preset->name));
+			}
+		}
+		std::ofstream f(_utf8ToPath(g_opt.packsOut), std::ios::trunc);
+		f << out;
+		return f ? 0 : 1;
+	}
+
+	// the player's choices from the launcher, before the game's packs are activated
+	void apply_user_packs()
+	{
+		const auto kv = ini_load();
+		const std::string packPrefix = g_tid + ".pack:", presetPrefix = g_tid + ".packpreset:";
+		const uint64 tid = CafeSystem::GetForegroundTitleId();
+		for (const auto& gp : GraphicPack2::GetGraphicPacks())
+		{
+			if (!gp->ContainsTitleId(tid))
+				continue;
+			if (auto it = kv.find(packPrefix + gp->GetVirtualPath()); it != kv.end())
+			{
+				gp->SetEnabled(it->second == "1");
+				log(fmt::format("pack {}: {}", gp->GetVirtualPath(), it->second == "1" ? "on" : "off"));
+			}
+			for (auto it = kv.lower_bound(presetPrefix + gp->GetVirtualPath() + "|"); it != kv.end(); ++it)
+			{
+				const std::string head = presetPrefix + gp->GetVirtualPath() + "|";
+				if (it->first.compare(0, head.size(), head) != 0)
+					break;
+				const std::string cat = it->first.substr(head.size());
+				if (gp->SetActivePreset(cat, it->second))
+					log(fmt::format("pack {}: {} = {}", gp->GetVirtualPath(), cat.empty() ? "preset" : cat, it->second));
+			}
+		}
+	}
+}
+
 int main(int argc, char** argv)
 {
 	for (int i = 1; i < argc; i++)
@@ -1036,6 +1108,11 @@ int main(int argc, char** argv)
 			g_opt.graphics = next();
 		else if (a == "--list")
 			g_opt.listOut = next();
+		else if (a == "--packs")
+		{
+			g_opt.packsTid = next();
+			g_opt.packsOut = next();
+		}
 		else if (a == "--icons")
 			g_opt.iconsDir = next();
 		else if (!a.empty() && a[0] != '-')
@@ -1060,6 +1137,8 @@ int main(int argc, char** argv)
 
 	if (!g_opt.listOut.empty())
 		quit_now(list_games());
+	if (!g_opt.packsOut.empty())
+		quit_now(list_packs());
 	if (g_opt.game.empty())
 	{
 		fprintf(stderr, "usage: wiiu-run [options] <game>\n");
@@ -1125,6 +1204,7 @@ int main(int argc, char** argv)
 	}
 	// the graphic packs (the ones on by default fix games; the TV resolution picks a preset of the game's resolution pack)
 	GraphicPack2::LoadAll();
+	apply_user_packs();
 	apply_tv_resolution(g_set.tvRes);
 	apply_fps();
 	log(fmt::format("graphics {}, audio buffer {} blocks, volume {}%, sound stretching {}, TV {}, GPU mode {}, vsync setting {}", g_opt.graphics, g_set.audioBuffer, g_set.volume,

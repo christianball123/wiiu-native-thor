@@ -94,7 +94,7 @@ static bool big_button(const char *label, float w, bool primary = false, bool en
 }
 
 // ---------- state ----------
-enum class Screen { Setup, Library, Game, GameSettings, Settings, Browser, Job, Log };
+enum class Screen { Setup, Library, Game, GameSettings, Patches, Settings, Browser, Job, Log };
 static std::vector<Screen> g_stack;
 static Screen cur() { return g_stack.empty() ? Screen::Library : g_stack.back(); }
 static void go(Screen s) { g_stack.push_back(s); }
@@ -560,6 +560,79 @@ static std::string newest_log(const std::string &prefix) {
     closedir(d); return best.empty() ? "" : P.logs + "/" + best;
 }
 
+// ---------- Patches: the game's graphic packs (fixes, FPS++, enhancements) with their options ----------
+struct PackCat { std::string name, def; std::vector<std::string> presets; };
+struct Pack { std::string path, name, desc; bool def = false; std::vector<PackCat> cats; };
+static std::vector<Pack> g_packs;
+static std::string g_packs_err;
+static std::vector<std::string> split_tabs(const std::string &l) {
+    std::vector<std::string> f; size_t a = 0;
+    for (;;) { size_t b = l.find('\t', a); f.push_back(l.substr(a, b == std::string::npos ? std::string::npos : b - a)); if (b == std::string::npos) break; a = b + 1; }
+    return f;
+}
+static void load_packs(const Game &g) {
+    g_packs.clear(); g_packs_err.clear();
+    std::string file = P.cache + "/packs-" + g.tid + ".txt", out;
+    unlink(file.c_str());
+    int rc = run_capture({P.bin + "/wiiu-run", "--packs", g.tid, file}, {}, out);
+    if (rc != 0) { g_packs_err = "The graphic packs could not be read (wiiu-run ended with " + std::to_string(rc) + ")."; return; }
+    std::string text = read_file(file, 8 << 20); size_t a = 0;
+    while (a < text.size()) {
+        size_t b = text.find('\n', a); if (b == std::string::npos) b = text.size();
+        auto f = split_tabs(text.substr(a, b - a)); a = b + 1;
+        if (f[0] == "P" && f.size() >= 5) { Pack p; p.path = f[1]; p.name = f[2]; p.def = f[3] == "1"; p.desc = f[4]; g_packs.push_back(p); }
+        else if (f[0] == "C" && f.size() >= 3 && !g_packs.empty()) g_packs.back().cats.push_back({f[1], f[2], {}});
+        else if (f[0] == "O" && f.size() >= 2 && !g_packs.empty() && !g_packs.back().cats.empty()) g_packs.back().cats.back().presets.push_back(f[1]);
+    }
+    std::sort(g_packs.begin(), g_packs.end(), [](const Pack &x, const Pack &y) { return lower(x.path) < lower(y.path); });
+}
+static void screen_patches() {
+    Game g; if (!find_game(g_sel_tid, g)) { back(); return; }
+    topbar(("Patches - " + g.name).c_str());
+    ImVec2 ds = ImGui::GetIO().DisplaySize; float w = std::min(ds.x - px(112), px(1240));
+    ImGui::SetCursorPos(ImVec2((ds.x - w) / 2, px(124)));
+    ImGui::BeginChild("patches", ImVec2(w + px(20), ds.y - px(124) - px(100)), 0, ImGuiWindowFlags_NoBackground);
+    w -= px(4);
+    ImGui::PushFont(F_REG, px(21)); ImGui::PushStyleColor(ImGuiCol_Text, v4(C_DIM));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+    ImGui::TextUnformatted("The community graphic packs for this game: fixes, frame rate unlocks (FPS++) and enhancements. Changes apply the next time the game starts. The TV resolution option in the game settings picks the Resolution pack's preset when it is not 1280x720.");
+    ImGui::PopTextWrapPos(); ImGui::PopStyleColor(); ImGui::PopFont();
+    if (!g_packs_err.empty()) { section("Not available"); ImGui::TextUnformatted(g_packs_err.c_str()); }
+    else if (g_packs.empty()) { section("None"); ImGui::TextUnformatted("There are no graphic packs or patches for this game."); }
+    std::string group; bool first = true;
+    for (auto &pk : g_packs) {
+        // "Game/Category/Name": sections by category, rows by the rest
+        std::string rest = pk.path; size_t s1 = rest.find('/'); if (s1 != std::string::npos) rest = rest.substr(s1 + 1);
+        std::string grp = rest, label = rest; size_t s2 = rest.find('/');
+        if (s2 != std::string::npos) { grp = rest.substr(0, s2); label = rest.substr(s2 + 1); } else grp = "Other";
+        if (grp != group) { section(grp.c_str()); group = grp; }
+        ImGui::PushID(pk.path.c_str());
+        std::string desc = pk.desc; if (desc.size() > 95) desc = desc.substr(0, 92) + "...";
+        if (desc.empty()) desc = pk.def ? "On by default" : " ";
+        const std::string key = "pack:" + pk.path;
+        bool on = C.game(g.tid, key, pk.def ? "1" : "0") == "1";
+        if (toggle_row(label.c_str(), desc.c_str(), on, w)) { on = !on; C.set(g.tid + "." + key, on ? "1" : "0"); }
+        if (first) { focus_here(); first = false; }
+        if (on)
+            for (auto &cat : pk.cats) {
+                if (cat.presets.size() < 2) continue;
+                std::vector<std::pair<std::string, std::string>> opts;
+                for (auto &pr : cat.presets) opts.push_back({pr, pr});
+                const std::string pkey = "packpreset:" + pk.path + "|" + cat.name;
+                std::string v = C.game(g.tid, pkey, cat.def.empty() ? cat.presets[0] : cat.def);
+                std::string lbl = "      " + (cat.name.empty() ? std::string("Option") : cat.name);
+                ImGui::PushID(cat.name.c_str());
+                if (choice_row(lbl.c_str(), nullptr, opts, v, w)) C.set(g.tid + "." + pkey, v);
+                ImGui::PopID();
+            }
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(0, px(30)));
+    ImGui::EndChild();
+    if (back_pressed()) back();
+    hints({{"A", "Change"}, {"B", "Back"}});
+}
+
 // ---------- Game settings ----------
 static void screen_game_settings() {
     Game g; if (!find_game(g_sel_tid, g)) { back(); return; }
@@ -586,6 +659,7 @@ static void screen_game_settings() {
       if (choice_row("TV resolution", "A smaller picture runs faster when the GPU is the slow part (uses the game's resolution pack)", {{"720", "1280x720"}, {"540", "960x540"}, {"360", "640x360"}}, v, w)) C.set(g.tid + ".tv_res", v); }
     { std::string v = C.game(g.tid, "gpu_mode", "auto");
       if (choice_row("GPU mode", "Tiled or Direct rendering on the Thor's GPU: try the other one if a game is slow or flickers", {{"auto", "Auto"}, {"tiled", "Tiled"}, {"direct", "Direct"}}, v, w)) C.set(g.tid + ".gpu_mode", v); }
+    link_row("Patches & graphic packs", "Turn the game's fixes, FPS++ and enhancements on or off", w, [g] { load_packs(g); go(Screen::Patches); g_focus_first = true; });
     section("Sound");
     { std::string v = C.game(g.tid, "audio_stretch", "1");
       if (choice_row("Slow-down sound", "When the game runs below full speed, stretch its sound smoothly instead of crackling", {{"1", "Smooth"}, {"0", "Off"}}, v, w)) C.set(g.tid + ".audio_stretch", v); }
@@ -749,6 +823,7 @@ int main(int argc, char **argv) {
         if (!strcmp(sc, "game")) { g_sel_tid = LIB.games[1].tid; go(Screen::Game); }
         if (!strcmp(sc, "settings")) go(Screen::Settings);
         if (!strcmp(sc, "gsettings")) { g_sel_tid = LIB.games[0].tid; go(Screen::GameSettings); }
+        if (!strcmp(sc, "patches")) { g_sel_tid = LIB.games[0].tid; go(Screen::GameSettings); Game g = LIB.games[0]; load_packs(g); go(Screen::Patches); }
         if (!strcmp(sc, "setup")) { g_stack.clear(); go(Screen::Setup); }
     }
     bool quit = false; int last_h = 0;
@@ -791,6 +866,7 @@ int main(int argc, char **argv) {
         case Screen::Library: screen_library(); break;
         case Screen::Game: screen_game(); break;
         case Screen::GameSettings: screen_game_settings(); break;
+        case Screen::Patches: screen_patches(); break;
         case Screen::Settings: screen_settings(); break;
         case Screen::Browser: screen_browser(); break;
         case Screen::Job: screen_job(); break;
