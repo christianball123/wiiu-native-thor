@@ -414,6 +414,40 @@ edit("src/audio/CubebAPI.cpp", "audio stretch queue target",
      """	const uint32 blocks = (m_stretch && AudioStretch::IsEnabled()) ? std::max<uint32>(GetAudioDelay(), 8) : GetAudioDelay();
 	return m_buffer.size() < blocks * m_bytesPerBlock;""")
 
+# ---- 6b3. present mode on Linux: Mailbox (the GPU thread never waits for the display), else Immediate, else FIFO; logged ----
+edit("src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp", "present mode fallbacks",
+     """	const auto vsyncState = (VSync)GetConfig().vsync.GetValue();
+	if (vsyncState == VSync::MAILBOX)
+	{
+		if (std::find(modes.cbegin(), modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.cend())
+			return VK_PRESENT_MODE_MAILBOX_KHR;
+""", """	const auto vsyncState = (VSync)GetConfig().vsync.GetValue();
+#ifndef __ANDROID__
+	// Wii U Native for Linux: what the window system offers, in the log; Mailbox and Immediate stand in for each other
+	{
+		std::string list;
+		for (auto m : modes)
+			list += fmt::format(" {}", (int)m);
+		const bool hasMailbox = std::find(modes.cbegin(), modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.cend();
+		const bool hasImmediate = std::find(modes.cbegin(), modes.cend(), VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.cend();
+		cemuLog_log(LogType::Force, "Vulkan: present modes offered:{} (vsync setting {})", list, (int)vsyncState);
+		if (vsyncState == VSync::MAILBOX || vsyncState == VSync::Immediate)
+		{
+			const bool preferMailbox = vsyncState == VSync::MAILBOX;
+			if (preferMailbox ? hasMailbox : hasImmediate)
+				return preferMailbox ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_IMMEDIATE_KHR;
+			if (preferMailbox ? hasImmediate : hasMailbox)
+				return preferMailbox ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+			cemuLog_log(LogType::Force, "Vulkan: only FIFO is offered");
+		}
+	}
+#endif
+	if (vsyncState == VSync::MAILBOX)
+	{
+		if (std::find(modes.cbegin(), modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.cend())
+			return VK_PRESENT_MODE_MAILBOX_KHR;
+""")
+
 # ---- 6c. tunables for one run: WIIU_NATIVE_TUNABLES="key=value,key=value" (the launcher's Graphics: Accurate) ----
 edit("src/Cafe/HW/Latte/Core/LattePerfLog.cpp", "tunables from the environment",
      """			for (auto& [k, v] : s_values)

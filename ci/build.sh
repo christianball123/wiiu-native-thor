@@ -50,10 +50,35 @@ python3 "$HERE/port/patch_fractal.py" "$W/fractal"
 
 say "the emulator and game runner (wiiu-run)"
 export VCPKG_FORCE_SYSTEM_BINARIES=1
-cmake -S "$W/fractal" -B "$W/fb" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-  -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_PREFIX_PATH="$PFX" -DSDL3_DIR="$PFX/lib/cmake/SDL3" -DVCPKG_TARGET_TRIPLET=arm64-linux \
-  -DEMULATOR_VERSION_MAJOR="$(echo "$VER" | cut -d. -f1)" -DEMULATOR_VERSION_MINOR="$(echo "$VER" | cut -d. -f2)" -DEMULATOR_VERSION_PATCH="$(echo "$VER" | cut -d. -f3)"
-cmake --build "$W/fb" -j"$J" --target wiiu-run -- -k 0
+# Fractal's Android builds are optimized with its profile (src/android/pgo/fractal.profdata, PGO), made by a newer clang
+# than Ubuntu's: that clang from apt.llvm.org, if it reads the profile. If anything about it fails, the build is the plain one.
+PROF="$W/fractal/src/android/pgo/fractal.profdata"
+FR_CC=clang; FR_CXX=clang++; FR_PGO=""
+if [ -f "$PROF" ]; then
+  for v in 22 21 20; do
+    command -v "clang-$v" >/dev/null 2>&1 || { curl -fsSL --retry 3 https://apt.llvm.org/llvm.sh -o "$DL/llvm.sh" && $SUDO bash "$DL/llvm.sh" "$v" >/dev/null 2>&1 || true; }
+    if command -v "clang-$v" >/dev/null 2>&1 && command -v "llvm-profdata-$v" >/dev/null 2>&1 && "llvm-profdata-$v" show "$PROF" >/dev/null 2>&1 \
+       && [ -x "/usr/lib/llvm-$v/bin/ld.lld" ]; then
+      FR_CC="clang-$v"; FR_CXX="clang++-$v"; FR_PGO="$PROF"; break
+    fi
+  done
+fi
+build_wiiu_run() { # <C compiler> <C++ compiler> <PGO profile or empty> <build folder>
+  local extra=(); [ -n "$3" ] && extra=(-DFRACTAL_PGO="$3" -DCMAKE_AR="$(command -v llvm-ar-${1#clang-})" -DCMAKE_RANLIB="$(command -v llvm-ranlib-${1#clang-})")
+  cmake -S "$W/fractal" -B "$4" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$1" -DCMAKE_CXX_COMPILER="$2" \
+    -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_PREFIX_PATH="$PFX" -DSDL3_DIR="$PFX/lib/cmake/SDL3" -DVCPKG_TARGET_TRIPLET=arm64-linux "${extra[@]}" \
+    -DEMULATOR_VERSION_MAJOR="$(echo "$VER" | cut -d. -f1)" -DEMULATOR_VERSION_MINOR="$(echo "$VER" | cut -d. -f2)" -DEMULATOR_VERSION_PATCH="$(echo "$VER" | cut -d. -f3)" &&
+  cmake --build "$4" -j"$J" --target wiiu-run -- -k 0
+}
+PGO_NOTE="no (the plain build)"
+if [ -n "$FR_PGO" ] && build_wiiu_run "$FR_CC" "$FR_CXX" "$FR_PGO" "$W/fb"; then
+  PGO_NOTE="yes ($FR_CXX, Fractal's Android profile)"
+else
+  [ -n "$FR_PGO" ] && echo "the PGO build failed: the plain build instead"
+  rm -rf "$W/fb"
+  build_wiiu_run clang clang++ "" "$W/fb"
+fi
+echo "PGO: $PGO_NOTE"
 
 say "the bottom-screen window (wiiu-bottom)"
 cmake -S "$HERE/bottom" -B "$W/bb" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PFX" >/dev/null
@@ -115,7 +140,7 @@ ls -la "$OUT"
 cat > "$OUT/notes.md" <<NOTES
 Wii U Native for Linux $VER — for the AYN Thor on ArmadaOS (aarch64).
 
-Built from Fractal ${FR:0:12} ($FR_DATE, github.com/dfdx047/Fractal), port ${PORT_COMMIT:-local}, graphic packs $GP_TAG.
+Built from Fractal ${FR:0:12} ($FR_DATE, github.com/dfdx047/Fractal), port ${PORT_COMMIT:-local}, graphic packs $GP_TAG. Speed profile (PGO): $PGO_NOTE.
 
 Download **WiiUNative-aarch64.AppImage**, make it executable and open it. An installed copy updates itself (Settings → Updates).
 NOTES

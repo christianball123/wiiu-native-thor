@@ -45,6 +45,8 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <csignal>
+#include <condition_variable>
+#include <thread>
 #include <unistd.h>
 
 void CemuCommonInit(); // main.cpp
@@ -251,9 +253,64 @@ namespace
 		return true;
 	}
 
+	// the GamePad picture goes to the bottom screen from a thread of its own: copying the 4 MB frame on the GPU thread
+	// cost it a millisecond or two every frame. The newest frame wins; pixels == nullptr (the buffers are about to be
+	// freed) waits for a copy in progress and drops a queued one
+	struct PadCopier
+	{
+		std::mutex m;              // the queued frame
+		std::condition_variable cv;
+		std::mutex copying;        // held while a frame is copied
+		bool has = false;
+		bool started = false;
+		const void* px = nullptr;
+		uint32 w = 0, h = 0, pitch = 0;
+		bool bgra = false;
+	} g_padCopy;
+
+	void pad_copy_thread()
+	{
+		SetThreadName("PadCopy");
+		for (;;)
+		{
+			std::unique_lock lk(g_padCopy.m);
+			g_padCopy.cv.wait(lk, [] { return g_padCopy.has; });
+			const void* px = g_padCopy.px;
+			const uint32 w = g_padCopy.w, h = g_padCopy.h, pitch = g_padCopy.pitch;
+			const bool bgra = g_padCopy.bgra;
+			g_padCopy.has = false;
+			std::lock_guard copyLock(g_padCopy.copying);
+			lk.unlock();
+			g_bottom.PublishFrame(px, w, h, pitch, bgra);
+		}
+	}
+
 	void publish_pad_frame(const void* pixels, uint32 w, uint32 h, uint32 pitch, bool bgra)
 	{
-		g_bottom.PublishFrame(pixels, w, h, pitch, bgra);
+		if (!pixels)
+		{
+			{
+				std::lock_guard lk(g_padCopy.m);
+				g_padCopy.has = false;
+			}
+			std::lock_guard copyLock(g_padCopy.copying);
+			return;
+		}
+		{
+			std::lock_guard lk(g_padCopy.m);
+			if (!g_padCopy.started)
+			{
+				g_padCopy.started = true;
+				std::thread(pad_copy_thread).detach();
+			}
+			g_padCopy.px = pixels;
+			g_padCopy.w = w;
+			g_padCopy.h = h;
+			g_padCopy.pitch = pitch;
+			g_padCopy.bgra = bgra;
+			g_padCopy.has = true;
+		}
+		g_padCopy.cv.notify_one();
 	}
 
 	// ---- the launcher's settings file (~/.config/wiiu-native/launcher.ini): the in-game menu reads and writes the game's own keys ----
@@ -315,7 +372,8 @@ namespace
 		bool stretch = true;         // stretch the sound while the game runs slow (instead of crackling)
 		std::string tvRes = "720";   // 720 / 540 / 360: the game's TV picture size (graphic pack preset); after a restart
 		std::string gpuMode = "auto"; // auto / tiled / direct: Turnip's rendering mode; after a restart
-		std::string tvResStart, gpuModeStart; // what this run started with
+		std::string vsync = "smooth"; // smooth (Mailbox/Immediate) / fifo; after a restart
+		std::string tvResStart, gpuModeStart, vsyncStart; // what this run started with
 	} g_set;
 	struct MenuView
 	{
@@ -331,7 +389,7 @@ namespace
 	int g_exitCode = 0;
 	void create_audio(bool tv, sint32 volume);
 
-	enum MenuItem { MI_Resume, MI_Screens, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Restart, MI_Quit, MI_Count };
+	enum MenuItem { MI_Resume, MI_Screens, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Vsync, MI_Restart, MI_Quit, MI_Count };
 
 	std::string tvres_name(const std::string& r) { return r == "540" ? "960x540 (faster)" : r == "360" ? "640x360 (fastest)" : "1280x720 (normal)"; }
 	std::string gpumode_name(const std::string& m) { return m == "tiled" ? "Tiled" : m == "direct" ? "Direct" : "Auto"; }
@@ -381,6 +439,7 @@ namespace
 			case MI_Stretch: v.rows.push_back({"Slow-down sound", g_set.stretch ? "Smooth" : "Off"}); break;
 			case MI_TvRes: v.rows.push_back({"TV resolution", tvres_name(g_set.tvRes) + (g_set.tvRes != g_set.tvResStart ? "  (after a restart)" : "")}); break;
 			case MI_GpuMode: v.rows.push_back({"GPU mode", gpumode_name(g_set.gpuMode) + (g_set.gpuMode != g_set.gpuModeStart ? "  (after a restart)" : "")}); break;
+			case MI_Vsync: v.rows.push_back({"Frame pacing", std::string(g_set.vsync == "fifo" ? "Vsync" : "Smooth") + (g_set.vsync != g_set.vsyncStart ? "  (after a restart)" : "")}); break;
 			case MI_PadSpeaker: v.rows.push_back({"GamePad speaker", g_set.padAudio ? "On" : "Off"}); break;
 			case MI_Fps: v.rows.push_back({"Frame rate counter", g_set.fpsCounter ? "On" : "Off"}); break;
 			case MI_Graphics: v.rows.push_back({"Graphics", std::string(g_set.graphics == "accurate" ? "Accurate" : "Fast") + (g_set.graphics != g_opt.graphics ? "  (after a restart)" : "")}); break;
@@ -398,6 +457,8 @@ namespace
 			v.note = "A smaller picture is faster when the GPU is the slow part. Choose Restart game to use it.";
 		else if (g_menuSel == MI_GpuMode)
 			v.note = "Try the other one if the game is slow or the picture flickers. Choose Restart game to use it.";
+		else if (g_menuSel == MI_Vsync)
+			v.note = "Smooth never makes the game wait for the screen (fastest). Vsync waits for every refresh (no tearing).";
 		else if (g_menuSel == MI_Screens)
 			v.note = "Swaps the TV and GamePad pictures between the screens (also Select + R).";
 		std::lock_guard lock(g_menuMutex);
@@ -475,6 +536,10 @@ namespace
 			ini_set(g_tid + ".gpu_mode", g_set.gpuMode);
 			break;
 		}
+		case MI_Vsync:
+			g_set.vsync = g_set.vsync == "fifo" ? "smooth" : "fifo";
+			ini_set(g_tid + ".vsync", g_set.vsync);
+			break;
 		case MI_PadSpeaker:
 			g_set.padAudio = !g_set.padAudio;
 			if (g_set.padAudio)
@@ -1038,6 +1103,12 @@ int main(int argc, char** argv)
 	g_set.stretch = game_setting("audio_stretch", "1") != "0";
 	g_set.tvRes = game_setting("tv_res", "720");
 	g_set.gpuMode = game_setting("gpu_mode", "auto");
+	g_set.vsync = game_setting("vsync", "smooth");
+	g_set.vsyncStart = g_set.vsync;
+	// Smooth: Mailbox (falls back to Immediate): the GPU thread never waits for the display. Vsync: classic FIFO
+	GetConfig().vsync = g_set.vsync == "fifo" ? 1 : 2;
+	if (const char* vs = getenv("WIIU_NATIVE_VSYNC"); vs && *vs)
+		GetConfig().vsync = atoi(vs);
 	g_set.tvResStart = g_set.tvRes;
 	g_set.gpuModeStart = g_set.gpuMode;
 	AudioStretch::SetEnabled(g_set.stretch);
@@ -1056,8 +1127,8 @@ int main(int argc, char** argv)
 	GraphicPack2::LoadAll();
 	apply_tv_resolution(g_set.tvRes);
 	apply_fps();
-	log(fmt::format("graphics {}, audio buffer {} blocks, volume {}%, sound stretching {}, TV {}, GPU mode {}", g_opt.graphics, g_set.audioBuffer, g_set.volume,
-		g_set.stretch ? "on" : "off", g_set.tvRes, g_set.gpuMode));
+	log(fmt::format("graphics {}, audio buffer {} blocks, volume {}%, sound stretching {}, TV {}, GPU mode {}, vsync setting {}", g_opt.graphics, g_set.audioBuffer, g_set.volume,
+		g_set.stretch ? "on" : "off", g_set.tvRes, g_set.gpuMode, (int)GetConfig().vsync.GetValue()));
 
 	// the TV window (the top screen)
 	SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE;

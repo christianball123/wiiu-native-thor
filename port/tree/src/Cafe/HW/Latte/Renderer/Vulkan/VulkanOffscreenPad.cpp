@@ -143,7 +143,10 @@ void SwapchainInfoVk::CleanupOffscreen()
 {
 	VkDevice device = m_logicalDevice;
 	if (!m_offscreenSlots.empty())
+	{
 		vkDeviceWaitIdle(device);
+		WindowSystem::PublishPadFrame(nullptr, 0, 0, 0, false); // waits until the frontend is done reading the buffers
+	}
 	for (auto& fb : m_swapchainFramebuffers)
 		vkDestroyFramebuffer(device, fb, nullptr);
 	m_swapchainFramebuffers.clear();
