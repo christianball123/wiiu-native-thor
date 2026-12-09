@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(wiiu_bottom C)
+find_package(SDL3 REQUIRED CONFIG)
+add_executable(wiiu-bottom wiiu_bottom.c)
+target_include_directories(wiiu-bottom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../port/tree/src/linux)
+target_link_libraries(wiiu-bottom PRIVATE SDL3::SDL3 m ${CMAKE_DL_LIBS})

@@ -1,0 +1,16 @@
+# wiiu-native: the launcher (SDL3 + Dear ImGui)
+cmake_minimum_required(VERSION 3.22)
+project(wiiu_native_launcher CXX C)
+set(IMGUI_DIR "" CACHE PATH "Dear ImGui sources")
+set(STB_DIR "" CACHE PATH "stb")
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(SDL3 REQUIRED CONFIG)
+add_executable(wiiu-native src/ui.cpp src/core.cpp src/steam.cpp
+  ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
+  ${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp ${IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+target_include_directories(wiiu-native PRIVATE src ${IMGUI_DIR} ${STB_DIR})
+target_compile_options(wiiu-native PRIVATE -O2 -g -Wall -Wno-unused-function)
+target_compile_definitions(wiiu-native PRIVATE IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+target_link_libraries(wiiu-native PRIVATE SDL3::SDL3 pthread dl)
+target_link_options(wiiu-native PRIVATE -Wl,-rpath,$ORIGIN/../lib)

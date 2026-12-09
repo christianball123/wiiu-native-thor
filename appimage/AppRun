@@ -1,0 +1,11 @@
+#!/bin/sh
+# Wii U Native for Linux (aarch64): starts the launcher (or, with --run, the game runner) with this AppImage's own libraries beside the system's.
+HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="${APPDIR:-$HERE}"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export WIIU_NATIVE_DATA="$HERE/usr/share/wiiu-native"
+case "$1" in
+    --run) shift; exec "$HERE/usr/bin/wiiu-run" "$@" ;;     # advanced: wiiu-run [options] <game>
+    --version) cat "$HERE/usr/share/wiiu-native/VERSION"; exit 0 ;;
+esac
+exec "$HERE/usr/bin/wiiu-native" "$@"

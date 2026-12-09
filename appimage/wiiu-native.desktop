@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Wii U Native
+GenericName=Wii U games, native on ARM
+Comment=Play the Wii U games you own on the AYN Thor: TV on the top screen, GamePad on the bottom screen
+Exec=wiiu-native
+Icon=wiiu-native
+Terminal=false
+Categories=Game;Emulator;
+Keywords=wiiu;wii u;cemu;fractal;gamepad;recomp;
+StartupWMClass=io.github.wiiu_native.thor
+X-AppImage-Version=0.1.0

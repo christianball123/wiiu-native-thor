@@ -1,0 +1,79 @@
+# Builds and publishes Wii U Native for Linux whenever Fractal (dfdx047/Fractal) or this port changes.
+# Every 6 hours it looks at both; a release's notes name the commits it was built from, so an unchanged pair is not built again.
+# The build runs on GitHub's native arm64 runner (ci/build.sh). If it fails (an upstream change the port's edits do not fit),
+# nothing is published, the app keeps offering the last good release, and the build's log is put on the ci-logs branch.
+name: release
+on:
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build and publish even when nothing changed'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'LICENSE']
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.c.outputs.build }}
+      fractal: ${{ steps.c.outputs.fractal }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fr=$(git ls-remote https://github.com/dfdx047/Fractal.git HEAD | cut -f1)
+          port=$(git rev-parse HEAD)
+          echo "fractal=$fr" >> "$GITHUB_OUTPUT"
+          last=$(gh release view --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null || true)
+          build=true
+          if [ "${{ github.event_name }}" = schedule ] || { [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.force }}" != true ]; }; then
+            if echo "$last" | grep -q "${fr:0:12}" && echo "$last" | grep -q "${port:0:12}"; then build=false; fi
+          fi
+          echo "Fractal ${fr:0:12}, port ${port:0:12}: build=$build"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            work/dl
+            ~/.cache/vcpkg/archives
+          key: deps-v1-${{ hashFiles('port/patch_fractal.py') }}
+          restore-keys: deps-v1-
+      - name: build
+        run: |
+          v="$(cat VERSION).${{ github.run_number }}"
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          set -o pipefail
+          PORT_COMMIT=$(git rev-parse HEAD | cut -c1-12) FRACTAL_REF=${{ needs.check.outputs.fractal }} ci/build.sh "$v" out 2>&1 | tee build.log
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" out/WiiUNative-aarch64.AppImage out/WiiUNative-aarch64.AppImage.sha256 out/screen-*.bmp \
+            --repo "$GITHUB_REPOSITORY" --title "Wii U Native for Linux $VERSION" --notes-file out/notes.md --latest
+      - name: keep the log (ci-logs branch)
+        if: always()
+        run: |
+          [ -f build.log ] || echo "(no log: the build did not start)" > build.log
+          mkdir -p /tmp/logs && cd /tmp/logs && git init -q && git checkout -q -b ci-logs
+          tail -c 3000000 "$GITHUB_WORKSPACE/build.log" > build.log
+          echo "${{ job.status }} run ${{ github.run_number }} $(date -u)" > status.txt
+          git -c user.name=ci -c user.email=ci@localhost add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm "build log of run ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-logs
