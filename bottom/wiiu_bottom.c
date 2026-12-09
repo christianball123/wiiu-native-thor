@@ -252,7 +252,7 @@ int main(int argc, char **argv) {
     int dimmed = 0, wake_touch_id = -1;
 
     SDL_Texture *tex = NULL;
-    int tw = 0, th = 0;
+    int tw = 0, th = 0, tbgra = -1;
     uint64_t shown_seq = 0;
     int need_draw = 0;
     unsigned tick = 0;
@@ -264,13 +264,13 @@ int main(int argc, char **argv) {
 
         uint64_t seq = WNB_LOAD64(&h->frame_seq);
         if (seq && seq != shown_seq) {
-            int w = (int)WNB_LOAD32(&h->frame_w), hh = (int)WNB_LOAD32(&h->frame_h);
+            int w = (int)WNB_LOAD32(&h->frame_w), hh = (int)WNB_LOAD32(&h->frame_h), bgra = (int)WNB_LOAD32(&h->frame_bgra);
             if (w > 0 && hh > 0 && w <= WNB_MAX_W && hh <= WNB_MAX_H) {
-                if (!tex || tw != w || th != hh) {
+                if (!tex || tw != w || th != hh || tbgra != bgra) {
                     if (tex) SDL_DestroyTexture(tex);
-                    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, w, hh);
+                    tex = SDL_CreateTexture(ren, bgra ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, w, hh);
                     if (tex) { SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR); SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE); }
-                    tw = w; th = hh;
+                    tw = w; th = hh; tbgra = bgra;
                     dst = fit_rect(tw, th, pw, ph);
                 }
                 if (tex) SDL_UpdateTexture(tex, NULL, wnb_pixels(map, seq), w * 4);

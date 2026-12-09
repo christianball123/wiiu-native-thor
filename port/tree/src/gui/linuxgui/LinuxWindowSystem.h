@@ -11,6 +11,7 @@ namespace LinuxWindowSystem
 		void (*publishPadFrame)(const void* pixels, uint32 width, uint32 height, uint32 rowPitch, bool bgra) = nullptr;
 		void (*errorDialog)(std::string_view message, std::string_view title) = nullptr;
 		void (*gameExited)() = nullptr;
+		void (*drawOverlay)(bool padView) = nullptr;
 	};
 	void SetHooks(const Hooks& hooks);
 }

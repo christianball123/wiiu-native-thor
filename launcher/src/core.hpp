@@ -107,6 +107,8 @@ std::string code_cache_info(const Game &g);   // "1,234 functions", or "" when n
 bool code_cache_clear(const Game &g);
 bool shader_cache_clear(const Game &g);
 pid_t play_start(const Game &g, std::string &log_path, std::string &error);
+std::string graphics_mode(const std::string &tid);   // "fast" or "accurate"
+constexpr int kExitRestart = 75;   // wiiu-run asks to be started again (its menu's Restart game)
 bool play_poll(pid_t pid, int &rc);
 std::string play_error(int rc);   // what an exit code of wiiu-run means, "" when nothing went wrong
 

@@ -29,7 +29,10 @@ static uint32 offscreen_memory_type(VkPhysicalDevice physicalDevice, uint32 type
 void SwapchainInfoVk::CreateOffscreen()
 {
 	VkDevice device = m_logicalDevice;
+	// the TV window's format: the overlay's render pass (made for the TV swapchain) is used on the GamePad picture too
 	m_surfaceFormat = {VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+	if (auto& tv = VulkanRenderer::GetInstance()->GetChainInfoPtr(true); tv && tv->IsValid())
+		m_surfaceFormat = tv->m_surfaceFormat;
 	m_actualExtent = {(uint32)std::max(16, m_desiredExtent.x), (uint32)std::max(16, m_desiredExtent.y)};
 	const uint32 w = m_actualExtent.width, h = m_actualExtent.height;
 
@@ -192,7 +195,8 @@ void SwapchainInfoVk::PublishFinishedOffscreenFrames(bool wait)
 		range.memory = oldest->bufferMemory;
 		range.size = VK_WHOLE_SIZE;
 		vkInvalidateMappedMemoryRanges(m_logicalDevice, 1, &range);
-		WindowSystem::PublishPadFrame(oldest->mapped, m_actualExtent.width, m_actualExtent.height, m_actualExtent.width * 4, false);
+		const bool bgra = m_surfaceFormat.format == VK_FORMAT_B8G8R8A8_UNORM || m_surfaceFormat.format == VK_FORMAT_B8G8R8A8_SRGB;
+		WindowSystem::PublishPadFrame(oldest->mapped, m_actualExtent.width, m_actualExtent.height, m_actualExtent.width * 4, bgra);
 		wait = false; // one frame freed is enough
 	}
 }

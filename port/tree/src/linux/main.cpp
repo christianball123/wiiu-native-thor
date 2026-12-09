@@ -37,6 +37,8 @@
 #include "Cafe/Filesystem/fsc.h"
 
 #include "bottom_link.h"
+#include "imgui.h"
+#include "imgui/imgui_extension.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -56,6 +58,7 @@ namespace
 		bool labelsAB = false;
 		bool windowed = false;
 		bool codeCache = true;
+		std::string graphics = "fast"; // fast: Fractal's GPU shortcuts on; accurate: off (less flicker, a little slower)
 		std::string listOut, iconsDir;
 	} g_opt;
 
@@ -251,6 +254,249 @@ namespace
 		g_bottom.PublishFrame(pixels, w, h, pitch, bgra);
 	}
 
+	// ---- the launcher's settings file (~/.config/wiiu-native/launcher.ini): the in-game menu reads and writes the game's own keys ----
+	fs::path ini_path()
+	{
+		return env_dir("XDG_CONFIG_HOME", ".config") / "wiiu-native" / "launcher.ini";
+	}
+	std::map<std::string, std::string> ini_load()
+	{
+		std::map<std::string, std::string> kv;
+		std::ifstream f(ini_path());
+		std::string l;
+		while (std::getline(f, l))
+		{
+			if (l.empty() || l[0] == '#')
+				continue;
+			size_t e = l.find('=');
+			if (e != std::string::npos)
+				kv[l.substr(0, e)] = l.substr(e + 1);
+		}
+		return kv;
+	}
+	void ini_set(const std::string& key, const std::string& value)
+	{
+		auto kv = ini_load();
+		kv[key] = value;
+		std::error_code ec;
+		fs::create_directories(ini_path().parent_path(), ec);
+		fs::path tmp = ini_path();
+		tmp += ".tmp";
+		{
+			std::ofstream o(tmp, std::ios::trunc);
+			o << "# Wii U Native launcher settings\n";
+			for (auto& [k, v] : kv)
+				o << k << "=" << v << "\n";
+		}
+		fs::rename(tmp, ini_path(), ec);
+	}
+	std::string g_tid; // the running game's title ID, as the launcher writes it (16 lowercase hex digits)
+	std::string game_setting(const std::string& key, const std::string& def)
+	{
+		auto kv = ini_load();
+		if (auto it = kv.find(g_tid + "." + key); it != kv.end())
+			return it->second;
+		if (auto it = kv.find(key); it != kv.end())
+			return it->second;
+		return def;
+	}
+
+	// ---- the in-game menu: Select + Start (press) opens and closes it; holding them 1.5 s quits ----
+	constexpr int kExitRestart = 75; // the launcher starts the game again
+	struct GameSettings
+	{
+		int volume = 100;
+		int audioBuffer = 4; // blocks of 12 ms queued for the sound card
+		bool padAudio = false;
+		bool fpsCounter = false;
+		std::string graphics = "fast";
+	} g_set;
+	struct MenuView
+	{
+		bool open = false;
+		int sel = 0;
+		std::vector<std::pair<std::string, std::string>> rows;
+		std::string note;
+	};
+	std::mutex g_menuMutex;
+	MenuView g_menuView;
+	bool g_menuOpen = false;
+	int g_menuSel = 0;
+	int g_exitCode = 0;
+	void create_audio(bool tv, sint32 volume);
+
+	enum MenuItem { MI_Resume, MI_Screens, MI_Volume, MI_AudioBuffer, MI_PadSpeaker, MI_Fps, MI_Graphics, MI_Restart, MI_Quit, MI_Count };
+
+	std::string buffer_name(int b) { return b <= 2 ? "Small (less delay)" : b >= 8 ? "Large (smoothest)" : "Normal"; }
+
+	void menu_publish()
+	{
+		MenuView v;
+		v.open = g_menuOpen;
+		v.sel = g_menuSel;
+		const bool swapped = WindowSystem::GetWindowInfo().swap_screens;
+		for (int i = 0; i < MI_Count; i++)
+		{
+			switch (i)
+			{
+			case MI_Resume: v.rows.push_back({"Resume", ""}); break;
+			case MI_Screens: v.rows.push_back({"Screens", swapped ? "GamePad on top" : "TV on top"}); break;
+			case MI_Volume: v.rows.push_back({"Volume", std::to_string(g_set.volume) + "%"}); break;
+			case MI_AudioBuffer: v.rows.push_back({"Audio buffer", buffer_name(g_set.audioBuffer)}); break;
+			case MI_PadSpeaker: v.rows.push_back({"GamePad speaker", g_set.padAudio ? "On" : "Off"}); break;
+			case MI_Fps: v.rows.push_back({"Frame rate counter", g_set.fpsCounter ? "On" : "Off"}); break;
+			case MI_Graphics: v.rows.push_back({"Graphics", std::string(g_set.graphics == "accurate" ? "Accurate" : "Fast") + (g_set.graphics != g_opt.graphics ? "  (after a restart)" : "")}); break;
+			case MI_Restart: v.rows.push_back({"Restart game", ""}); break;
+			case MI_Quit: v.rows.push_back({"Quit game", ""}); break;
+			}
+		}
+		if (g_menuSel == MI_Graphics)
+			v.note = "Accurate turns off GPU shortcuts that can make textures flicker. It is a little slower.";
+		else if (g_menuSel == MI_AudioBuffer)
+			v.note = "Crackling sound: make it larger. A smaller buffer means less delay.";
+		else if (g_menuSel == MI_Screens)
+			v.note = "Swaps the TV and GamePad pictures between the screens (also Select + R).";
+		std::lock_guard lock(g_menuMutex);
+		g_menuView = std::move(v);
+	}
+
+	void apply_volume()
+	{
+		std::shared_lock lock(g_audioMutex);
+		if (g_tvAudio)
+			g_tvAudio->SetVolume(g_set.volume);
+		if (g_padAudio)
+			g_padAudio->SetVolume(g_set.volume);
+	}
+	void apply_fps()
+	{
+		GetConfig().overlay.position = g_set.fpsCounter ? ScreenPosition::kTopLeft : ScreenPosition::kDisabled;
+		GetConfig().overlay.fps = true;
+	}
+
+	// a change of the selected item: dir -1 / +1 (left / right), 0 (A)
+	void menu_change(int dir)
+	{
+		auto& wi = WindowSystem::GetWindowInfo();
+		switch (g_menuSel)
+		{
+		case MI_Resume:
+			if (dir == 0)
+				g_menuOpen = false;
+			break;
+		case MI_Screens:
+		{
+			const bool swapped = !wi.swap_screens;
+			wi.set_keystate(static_cast<uint32>(WindowSystem::PlatformKeyCodes::TAB), swapped);
+			wi.swap_screens = swapped;
+			break;
+		}
+		case MI_Volume:
+			g_set.volume = std::clamp(g_set.volume + (dir == 0 ? 10 : dir * 10), 0, 100);
+			if (dir == 0 && g_set.volume == 100)
+				g_set.volume = 100;
+			apply_volume();
+			ini_set(g_tid + ".volume", std::to_string(g_set.volume));
+			break;
+		case MI_AudioBuffer:
+		{
+			static const int steps[] = {2, 4, 8};
+			int i = g_set.audioBuffer <= 2 ? 0 : g_set.audioBuffer >= 8 ? 2 : 1;
+			i = dir == 0 ? (i + 1) % 3 : std::clamp(i + dir, 0, 2);
+			g_set.audioBuffer = steps[i];
+			IAudioAPI::SetAudioDelay(g_set.audioBuffer);
+			ini_set(g_tid + ".audio_buffer", std::to_string(g_set.audioBuffer));
+			break;
+		}
+		case MI_PadSpeaker:
+			g_set.padAudio = !g_set.padAudio;
+			if (g_set.padAudio)
+				create_audio(false, g_set.volume);
+			else
+			{
+				std::unique_lock lock(g_audioMutex);
+				g_padAudio.reset();
+			}
+			ini_set(g_tid + ".pad_audio", g_set.padAudio ? "1" : "0");
+			break;
+		case MI_Fps:
+			g_set.fpsCounter = !g_set.fpsCounter;
+			apply_fps();
+			ini_set("fps_counter", g_set.fpsCounter ? "1" : "0");
+			break;
+		case MI_Graphics:
+			g_set.graphics = g_set.graphics == "accurate" ? "fast" : "accurate";
+			ini_set(g_tid + ".graphics", g_set.graphics);
+			break;
+		case MI_Restart:
+			if (dir == 0)
+			{
+				g_exitCode = kExitRestart;
+				g_quit = true;
+			}
+			break;
+		case MI_Quit:
+			if (dir == 0)
+				g_quit = true;
+			break;
+		}
+		menu_publish();
+	}
+
+	// drawn on the TV picture by the GPU thread (LatteOverlay_render)
+	void draw_menu(bool padView)
+	{
+		if (padView)
+			return;
+		MenuView v;
+		{
+			std::lock_guard lock(g_menuMutex);
+			if (!g_menuView.open)
+				return;
+			v = g_menuView;
+		}
+		int w = 0, h = 0;
+		WindowSystem::GetWindowPhysSize(w, h);
+		if (w <= 0 || h <= 0)
+			return;
+		const float s = std::max(0.6f, h / 720.0f);
+		ImFont* fTitle = ImGui_GetFont(std::round(30 * s));
+		ImFont* fRow = ImGui_GetFont(std::round(22 * s));
+		ImFont* fSmall = ImGui_GetFont(std::round(17 * s));
+		if (!fTitle || !fRow || !fSmall)
+			return; // the fonts are made at the next frame
+		ImDrawList* dl = ImGui::GetForegroundDrawList();
+		dl->AddRectFilled(ImVec2(0, 0), ImVec2((float)w, (float)h), IM_COL32(0, 0, 0, 120));
+		const float pw = std::min(w - 40 * s, 620 * s), rowH = 44 * s;
+		const float ph = 70 * s + rowH * v.rows.size() + 86 * s;
+		const ImVec2 a((w - pw) / 2, (h - ph) / 2), b(a.x + pw, a.y + ph);
+		dl->AddRectFilled(a, b, IM_COL32(19, 22, 30, 240), 18 * s);
+		dl->AddRect(a, b, IM_COL32(47, 179, 240, 90), 18 * s, 0, 2 * s);
+		dl->AddText(fTitle, 30 * s, ImVec2(a.x + 28 * s, a.y + 20 * s), IM_COL32(236, 239, 244, 255), "Wii U Native");
+		float y = a.y + 70 * s;
+		for (size_t i = 0; i < v.rows.size(); i++)
+		{
+			const bool sel = (int)i == v.sel;
+			const ImVec2 ra(a.x + 16 * s, y), rb(b.x - 16 * s, y + rowH - 6 * s);
+			if (sel)
+			{
+				dl->AddRectFilled(ra, rb, IM_COL32(37, 42, 54, 255), 10 * s);
+				dl->AddRect(ra, rb, IM_COL32(47, 179, 240, 255), 10 * s, 0, 2 * s);
+			}
+			const ImU32 col = (i == MI_Quit) ? IM_COL32(242, 109, 109, 255) : IM_COL32(236, 239, 244, 255);
+			dl->AddText(fRow, 22 * s, ImVec2(ra.x + 16 * s, y + 8 * s), col, v.rows[i].first.c_str());
+			if (!v.rows[i].second.empty())
+			{
+				std::string val = sel ? "<  " + v.rows[i].second + "  >" : v.rows[i].second;
+				ImVec2 ts = fRow->CalcTextSizeA(22 * s, FLT_MAX, 0, val.c_str());
+				dl->AddText(fRow, 22 * s, ImVec2(rb.x - 16 * s - ts.x, y + 8 * s), IM_COL32(140, 214, 248, 255), val.c_str());
+			}
+			y += rowH;
+		}
+		const std::string hint = v.note.empty() ? "D-pad: choose and change    A: select    B: close    Hold Select + Start: quit" : v.note;
+		dl->AddText(fSmall, 17 * s, ImVec2(a.x + 28 * s, y + 14 * s), IM_COL32(154, 163, 178, 255), hint.c_str(), nullptr, pw - 56 * s);
+	}
+
 	// ---- controllers: SDL gamepads -> the core's "Android" input API (ControllerManager) ----
 	struct Pad
 	{
@@ -360,33 +606,52 @@ namespace
 	};
 
 	// hotkeys: Select + Start held 1.5 s quits, Select + R swaps the TV and GamePad pictures between the screens
+	// Select + Start: a press opens or closes the in-game menu, holding them 1.5 s quits. Select + R swaps the screens.
+	// While the menu is open the game gets no input; the d-pad or left stick moves, A (south) selects, B (east) closes.
 	void poll_pads()
 	{
-		static Uint64 quitHeldSince = 0;
+		static Uint64 comboSince = 0;
+		static bool comboQuit = false;
 		static bool swapLatch = false;
+		static Uint64 navNext = 0;
+		static int navLast = 0; // which direction is held: 1 up 2 down 3 left 4 right
+		static bool aLatch = true, bLatch = true;
 		auto& cm = ControllerManager::instance();
 		for (size_t i = 0; i < g_pads.size(); i++)
 		{
 			SDL_Gamepad* gp = g_pads[i].gp;
-			const bool select = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK);
-			const bool start = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_START);
-			const bool r = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+			auto btn = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(gp, b); };
+			const bool select = btn(SDL_GAMEPAD_BUTTON_BACK);
+			const bool start = btn(SDL_GAMEPAD_BUTTON_START);
 			if (i == 0)
 			{
 				if (select && start)
 				{
 					g_hotkeyMask = true;
-					if (!quitHeldSince)
-						quitHeldSince = SDL_GetTicks();
-					else if (SDL_GetTicks() - quitHeldSince > 1500)
+					if (!comboSince)
+						comboSince = SDL_GetTicks();
+					else if (!comboQuit && SDL_GetTicks() - comboSince > 1500)
 					{
+						comboQuit = true;
 						log("Select + Start held: quitting");
 						g_quit = true;
 					}
 				}
-				else
-					quitHeldSince = 0;
-				if (select && r)
+				else if (comboSince)
+				{
+					// let go before 1.5 s: the menu
+					if (!comboQuit)
+					{
+						g_menuOpen = !g_menuOpen;
+						if (g_menuOpen)
+							g_menuSel = MI_Resume;
+						aLatch = bLatch = true; // the buttons still down from before do not count
+						menu_publish();
+					}
+					comboSince = 0;
+					comboQuit = false;
+				}
+				if (!g_menuOpen && select && btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER))
 				{
 					g_hotkeyMask = true;
 					if (!swapLatch)
@@ -401,21 +666,45 @@ namespace
 				}
 				else
 					swapLatch = false;
+				if (g_menuOpen && !(select && start))
+				{
+					const float ly = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f, lx = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
+					int dir = btn(SDL_GAMEPAD_BUTTON_DPAD_UP) || ly < -0.6f ? 1 : btn(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ly > 0.6f ? 2
+						: btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || lx < -0.6f ? 3 : btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > 0.6f ? 4 : 0;
+					const Uint64 now = SDL_GetTicks();
+					if (dir && (dir != navLast || now >= navNext))
+					{
+						navNext = now + (dir != navLast ? 380 : 110);
+						if (dir == 1)
+							g_menuSel = (g_menuSel + MI_Count - 1) % MI_Count;
+						else if (dir == 2)
+							g_menuSel = (g_menuSel + 1) % MI_Count;
+						else if (g_menuSel != MI_Restart && g_menuSel != MI_Quit && g_menuSel != MI_Resume)
+							menu_change(dir == 3 ? -1 : 1);
+						menu_publish();
+					}
+					navLast = dir;
+					const bool a = btn(SDL_GAMEPAD_BUTTON_SOUTH), b = btn(SDL_GAMEPAD_BUTTON_EAST);
+					if (a && !aLatch)
+						menu_change(0);
+					if (b && !bLatch)
+					{
+						g_menuOpen = false;
+						menu_publish();
+					}
+					aLatch = a;
+					bLatch = b;
+				}
 				bool anyDown = false;
 				for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
-					anyDown |= SDL_GetGamepadButton(gp, (SDL_GamepadButton)b);
+					anyDown |= btn((SDL_GamepadButton)b);
 				if (!anyDown)
 					g_hotkeyMask = false;
 			}
-			const bool masked = i == 0 && g_hotkeyMask;
+			const bool masked = g_menuOpen || (i == 0 && g_hotkeyMask);
 			const std::string& uuid = g_pads[i].uuid;
 			for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b <= 14; b++)
-			{
-				bool down = SDL_GetGamepadButton(gp, (SDL_GamepadButton)b);
-				if (masked)
-					down = false;
-				cm.process_key_event(uuid, b, down);
-			}
+				cm.process_key_event(uuid, b, masked ? false : btn((SDL_GamepadButton)b));
 			auto axis = [&](SDL_GamepadAxis a) { return masked ? 0.0f : std::clamp(SDL_GetGamepadAxis(gp, a) / 32767.0f, -1.0f, 1.0f); };
 			cm.process_axis_event(uuid, WNA_AXIS_LX, axis(SDL_GAMEPAD_AXIS_LEFTX));
 			cm.process_axis_event(uuid, WNA_AXIS_LY, axis(SDL_GAMEPAD_AXIS_LEFTY));
@@ -467,6 +756,7 @@ namespace
 			log(std::string("audio: ") + e.what());
 		}
 	}
+
 
 	// ---- the game ----
 	int prepare_title(const std::string& game)
@@ -610,6 +900,8 @@ int main(int argc, char** argv)
 			g_opt.windowed = true;
 		else if (a == "--no-code-cache")
 			g_opt.codeCache = false;
+		else if (a == "--graphics")
+			g_opt.graphics = next();
 		else if (a == "--list")
 			g_opt.listOut = next();
 		else if (a == "--icons")
@@ -622,11 +914,16 @@ int main(int argc, char** argv)
 			return 64;
 		}
 	}
+	// Graphics: Accurate turns off Fractal's GPU shortcuts that can leave stale textures, depth or barriers behind (flicker)
+	if (g_opt.graphics == "accurate" && !getenv("WIIU_NATIVE_TUNABLES"))
+		setenv("WIIU_NATIVE_TUNABLES", "accurate_barriers=1,depth_store_none=0,frag_only_barriers=0,tex_sync_skip_superseded=0,tex_sync_batch_slices=0,"
+			"bufcache_mark_skip=0,vk_mark_ds_cache=0,vk_dedup_ds=0,selfdep_keep=0", 1);
 	set_paths(argv[0]);
 	LinuxWindowSystem::Hooks hooks;
 	hooks.surfaceExtensions = sdl_surface_extensions;
 	hooks.createSurface = sdl_create_surface;
 	hooks.publishPadFrame = publish_pad_frame;
+	hooks.drawOverlay = draw_menu;
 	LinuxWindowSystem::SetHooks(hooks);
 
 	if (!g_opt.listOut.empty())
@@ -665,6 +962,15 @@ int main(int argc, char** argv)
 	log(fmt::format("{} ({:016x}, v{})", CafeSystem::GetForegroundTitleName(), CafeSystem::GetForegroundTitleId(), CafeSystem::GetForegroundTitleVersion()));
 	if (g_opt.codeCache)
 		PPCRecompilerWarm_Load(code_cache_path());
+	g_tid = fmt::format("{:016x}", CafeSystem::GetForegroundTitleId());
+	g_set.volume = std::clamp(atoi(game_setting("volume", "100").c_str()), 0, 100);
+	g_set.audioBuffer = std::clamp(atoi(game_setting("audio_buffer", "4").c_str()), 1, 16);
+	g_set.padAudio = g_opt.padAudio;
+	g_set.fpsCounter = game_setting("fps_counter", "0") == "1";
+	g_set.graphics = g_opt.graphics;
+	IAudioAPI::SetAudioDelay(g_set.audioBuffer);
+	apply_fps();
+	log(fmt::format("graphics {}, audio buffer {} blocks, volume {}%", g_opt.graphics, g_set.audioBuffer, g_set.volume));
 
 	// the TV window (the top screen)
 	SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE;
@@ -701,9 +1007,10 @@ int main(int argc, char** argv)
 
 	refresh_pads();
 	wi.set_keystatesup();
-	create_audio(true, 100);
-	if (g_opt.padAudio)
-		create_audio(false, 100);
+	create_audio(true, g_set.volume);
+	if (g_set.padAudio)
+		create_audio(false, g_set.volume);
+	menu_publish();
 
 	// the GamePad screen: the bottom screen through the helper
 	if (g_opt.bottom)
@@ -746,6 +1053,20 @@ int main(int argc, char** argv)
 				}
 				else if (e.key.key == SDLK_ESCAPE && (e.key.mod & SDL_KMOD_SHIFT))
 					g_quit = true;
+				else if (e.key.key == SDLK_F1 || (e.key.key == SDLK_ESCAPE && g_menuOpen))
+				{
+					g_menuOpen = !g_menuOpen;
+					menu_publish();
+				}
+				else if (g_menuOpen && (e.key.key == SDLK_UP || e.key.key == SDLK_DOWN))
+				{
+					g_menuSel = (g_menuSel + (e.key.key == SDLK_UP ? MI_Count - 1 : 1)) % MI_Count;
+					menu_publish();
+				}
+				else if (g_menuOpen && (e.key.key == SDLK_LEFT || e.key.key == SDLK_RIGHT))
+					menu_change(e.key.key == SDLK_LEFT ? -1 : 1);
+				else if (g_menuOpen && e.key.key == SDLK_RETURN)
+					menu_change(0);
 				else if (e.key.key == SDLK_TAB)
 					wi.set_keystate(static_cast<uint32>(WindowSystem::PlatformKeyCodes::TAB), true);
 				break;
@@ -846,8 +1167,8 @@ int main(int argc, char** argv)
 	std::thread([] {
 		std::this_thread::sleep_for(std::chrono::seconds(8));
 		fprintf(stderr, "wiiu-run: shutdown took too long, leaving\n");
-		_exit(0);
+		_exit(g_exitCode);
 	}).detach();
 	CafeSystem::ShutdownTitle();
-	quit_now(0);
+	quit_now(g_exitCode);
 }

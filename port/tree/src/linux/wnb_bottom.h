@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #define WNB_MAGIC   0x31424E57u  /* "WNB1" */
-#define WNB_VERSION 1u
+#define WNB_VERSION 2u
 #define WNB_MAX_W   2048
 #define WNB_MAX_H   2048
 #define WNB_BUF_BYTES ((uint64_t)WNB_MAX_W * WNB_MAX_H * 4u)
@@ -34,8 +34,9 @@ typedef struct {
     uint32_t panel_w, panel_h;  /* bottom window size in pixels (helper) */
     uint32_t helper_ready;      /* helper: window is up; bumped on every (re)creation */
     uint32_t quit;              /* game: the helper should close */
-    uint64_t frame_seq;         /* game: pixels of frame N are in buffer N & 1 (RGBA) */
+    uint64_t frame_seq;         /* game: pixels of frame N are in buffer N & 1 */
     uint32_t frame_w, frame_h;  /* game: size of the newest frame */
+    uint32_t frame_bgra;        /* game: 1 when the pixels are B,G,R,A (else R,G,B,A) */
     uint32_t touch_head;        /* helper: number of touches ever written */
     uint32_t shown_frames;      /* helper: frames shown (for the log) */
     char     where[64];         /* helper: "x11 :1 (Game Mode)" etc., for the log */

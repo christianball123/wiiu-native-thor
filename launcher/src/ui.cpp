@@ -378,7 +378,7 @@ static void screen_game() {
     if (big_button(steam_has(g) ? "Update Steam shortcut" : "Add to Steam", bw)) add_to_steam({g});
     if (big_button("Game settings", bw)) { go(Screen::GameSettings); g_focus_first = true; }
     ImGui::Dummy(ImVec2(0, px(6)));
-    para("While playing: hold Select + Start to quit. Select + R swaps the TV and GamePad pictures between the screens.", bw, C_DIM, 20);
+    para("While playing: press Select + Start for the menu (screens, volume, audio buffer, graphics, restart, quit); hold Select + Start to quit. Select + R swaps the TV and GamePad pictures.", bw, C_DIM, 20);
     ImGui::EndChild();
     if (back_pressed()) back();
     hints({{"A", "Select"}, {"B", "Back"}});
@@ -579,6 +579,9 @@ static void screen_game_settings() {
     section("Controls");
     { std::string v = C.game(g.tid, "buttons", "position");
       if (choice_row("A / B / X / Y", "Where the Wii U's A, B, X and Y buttons are on this controller", {{"position", "By position (as on a Wii U)"}, {"labels", "By the letters printed"}}, v, w)) C.set(g.tid + ".buttons", v); }
+    section("Graphics");
+    { std::string v = graphics_mode(g.tid);
+      if (choice_row("Graphics", "Accurate turns off GPU shortcuts that can make textures flicker (a little slower). Also in the in-game menu.", {{"fast", "Fast"}, {"accurate", "Accurate"}}, v, w)) C.set(g.tid + ".graphics", v); }
     section("Speed");
     tog("max_clocks", "Max clocks", clocks_helper_installed() ? "CPU and GPU at their highest clocks while this game runs" : "Set up max clocks in Settings first", "1");
     tog("code_cache", "Code cache", "Translate ahead of time the code this game used in earlier sessions", "1");
@@ -669,13 +672,16 @@ static int launch_direct(const std::string &tid) {
     Game g;
     if (!find_game(tid, g)) { g.tid = lower(tid); g.name = tid; }   // wiiu-run finds it by title ID in the games folders
     std::string log, err;
-    pid_t pid = play_start(g, log, err);
-    if (pid < 0) { box("The game could not start", err); return 1; }
-    g_direct_pid = pid;
     struct sigaction sa = {}; sa.sa_handler = direct_forward; sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, nullptr); sigaction(SIGINT, &sa, nullptr); sigaction(SIGHUP, &sa, nullptr);
     int rc = 0;
-    while (!play_poll(pid, rc)) usleep(100000);
+    do {   // the in-game menu's Restart game ends with kExitRestart: start it again with the new settings
+        C.load();
+        pid_t pid = play_start(g, log, err);
+        if (pid < 0) { box("The game could not start", err); return 1; }
+        g_direct_pid = pid;
+        while (!play_poll(pid, rc)) usleep(100000);
+    } while (rc == kExitRestart);
     std::string why = play_error(rc);
     if (!why.empty()) {
         std::string tail = read_file(log, 8 << 20); auto lines = split(tail, '\n'); std::string last;
@@ -745,6 +751,8 @@ int main(int argc, char **argv) {
             int rc;
             if (play_poll(g_play_pid, rc)) {
                 double secs = ImGui::GetTime() - g_play_start; g_play_pid = -1;
+                C.load();   // the in-game menu may have changed the game's settings
+                if (rc == kExitRestart) { Game g; if (find_game(g_sel_tid, g)) { start_play(g); continue; } }
                 SDL_ShowWindow(W); SDL_RaiseWindow(W); g_focus_first = true;
                 std::string why = play_error(rc);
                 if (!why.empty()) {

@@ -188,20 +188,8 @@ void BottomLink::PublishFrame(const void* pixels, unsigned w, unsigned h, unsign
 	uint8_t* dst = wnb_pixels(m_map, seq);
 	const uint8_t* src = (const uint8_t*)pixels;
 	for (unsigned y = 0; y < h; y++)
-	{
-		uint8_t* d = dst + (size_t)y * w * 4;
-		const uint8_t* s = src + (size_t)y * pitch;
-		if (!bgra)
-			memcpy(d, s, (size_t)w * 4);
-		else
-			for (unsigned x = 0; x < w; x++)
-			{
-				d[x * 4 + 0] = s[x * 4 + 2];
-				d[x * 4 + 1] = s[x * 4 + 1];
-				d[x * 4 + 2] = s[x * 4 + 0];
-				d[x * 4 + 3] = 255;
-			}
-	}
+		memcpy(dst + (size_t)y * w * 4, src + (size_t)y * pitch, (size_t)w * 4);   // the window takes B,G,R,A as it is
+	WNB_STORE32(&hd->frame_bgra, bgra ? 1u : 0u);
 	WNB_STORE32(&hd->frame_w, w);
 	WNB_STORE32(&hd->frame_h, h);
 	WNB_STORE64(&hd->frame_seq, seq);

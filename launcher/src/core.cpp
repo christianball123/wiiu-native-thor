@@ -254,6 +254,13 @@ bool shader_cache_clear(const Game &g) {
     walk(P.cache + "/shaderCache");
     return n > 0;
 }
+// Graphics: Accurate (Fractal's GPU shortcuts off) for the games they are known to make flicker, Fast for the rest; each game can change it
+static bool accurate_by_default(const std::string &tid) {
+    static const char *ids[] = {"00050000101b0400", "00050000101b0500", "00050000101b0300"};   // Star Fox Zero
+    for (auto id : ids) if (tid == id) return true;
+    return false;
+}
+std::string graphics_mode(const std::string &tid) { return C.game(tid, "graphics", accurate_by_default(tid) ? "accurate" : "fast"); }
 pid_t play_start(const Game &g, std::string &log_path, std::string &error) {
     std::vector<std::string> argv = {P.bin + "/wiiu-run"};
     for (auto &d : games_dirs()) { argv.push_back("--games-dir"); argv.push_back(d); }
@@ -262,6 +269,7 @@ pid_t play_start(const Game &g, std::string &log_path, std::string &error) {
     if (C.game(g.tid, "buttons", "position") == "labels") argv.push_back("--labels-ab");
     if (C.game(g.tid, "code_cache", "1") != "1") argv.push_back("--no-code-cache");
     if (C.on("game_windowed", false)) argv.push_back("--windowed");
+    argv.push_back("--graphics"); argv.push_back(graphics_mode(g.tid));
     argv.push_back(g.path.empty() ? g.tid : g.path);
     mkdirs(P.logs);
     log_path = P.logs + "/" + g.tid + "-" + now_stamp() + ".log";
@@ -290,7 +298,7 @@ bool play_poll(pid_t pid, int &rc) {
 }
 std::string play_error(int rc) {
     switch (rc) {
-    case 0: case 130: case 143: return "";
+    case 0: case 75: case 130: case 143: return "";
     case 2: return "The game's files were not found. Is it still in your games folder? Rescan the library.";
     case 3: return "This disc image (.wud / .wux) needs its disc key. Put a keys.txt with the key in Settings → Keys.";
     case 4: return "This game has no title.tik (its ticket), so it cannot be decrypted. Dump it again with its ticket, or as a .wua.";

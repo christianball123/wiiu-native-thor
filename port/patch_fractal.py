@@ -333,6 +333,64 @@ edit("src/gui/interface/WindowSystem.h", "surface functions",
 	// a finished GamePad frame (RGBA8 or BGRA8 rows of width*4 bytes) for the bottom screen; called on the GPU thread
 	void PublishPadFrame(const void* pixels, uint32 width, uint32 height, uint32 rowPitch, bool bgra);""")
 
+# ---- 6b. audio: a buffer that rides out slow frames (PipeWire's smallest one crackled in heavy games such as Star Fox Zero) ----
+edit("src/audio/CubebAPI.cpp", "cubeb latency floor",
+     """	uint32 latency = 1;
+	cubeb_get_min_latency(s_context, &output_params, &latency);
+""", """	uint32 latency = 1;
+	cubeb_get_min_latency(s_context, &output_params, &latency);
+	// Wii U Native for Linux: at least WIIU_NATIVE_AUDIO_LATENCY frames (default 1024, about 21 ms at 48 kHz) per callback
+	{
+		const char* l = getenv("WIIU_NATIVE_AUDIO_LATENCY");
+		const uint32 floor = (l && *l) ? (uint32)std::max(64, atoi(l)) : 1024u;
+		latency = std::max(latency, floor);
+	}
+""")
+
+# ---- 6c. tunables for one run: WIIU_NATIVE_TUNABLES="key=value,key=value" (the launcher's Graphics: Accurate) ----
+edit("src/Cafe/HW/Latte/Core/LattePerfLog.cpp", "tunables from the environment",
+     """			for (auto& [k, v] : s_values)
+				cemuLog_log(LogType::Force, "PerfLog: tuning {}={}", k, v);""",
+     """			if (const char* env = getenv("WIIU_NATIVE_TUNABLES"); env && *env)
+			{
+				std::string all = env;
+				size_t a = 0;
+				while (a <= all.size())
+				{
+					size_t b = all.find(',', a);
+					if (b == std::string::npos)
+						b = all.size();
+					std::string item = all.substr(a, b - a);
+					a = b + 1;
+					const size_t eq = item.find('=');
+					if (eq == std::string::npos || eq == 0)
+						continue;
+					try
+					{
+						s_values.try_emplace(item.substr(0, eq), std::stoll(item.substr(eq + 1))); // perf/tuning.txt still wins
+					}
+					catch (...)
+					{
+					}
+				}
+			}
+			for (auto& [k, v] : s_values)
+				cemuLog_log(LogType::Force, "PerfLog: tuning {}={}", k, v);""")
+
+# ---- 6d. the frontend's in-game menu, drawn with the core's ImGui on the TV picture ----
+edit("src/Cafe/HW/Latte/Core/LatteOverlay.cpp", "frontend overlay hook",
+     """void LatteOverlay_render(bool pad_view)
+{
+	const auto& config = GetConfig();""", """void LatteOverlay_render(bool pad_view)
+{
+	WindowSystem::DrawOverlay(pad_view);
+	const auto& config = GetConfig();""")
+edit("src/gui/interface/WindowSystem.h", "overlay hook declaration",
+     "	void PublishPadFrame(const void* pixels, uint32 width, uint32 height, uint32 rowPitch, bool bgra);",
+     """	void PublishPadFrame(const void* pixels, uint32 width, uint32 height, uint32 rowPitch, bool bgra);
+	// the frontend's own drawing on a frame (the in-game menu); called on the GPU thread between ImGui::NewFrame and Render
+	void DrawOverlay(bool padView);""")
+
 # ---- 7. code cache: the functions a game used are translated up front at its next start ------------------------------
 edit("src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp", "warm: record translated functions",
      """	PPCRecompiler_makeRecompiledFunctionActive(address, range, func, functionEntryPoints);

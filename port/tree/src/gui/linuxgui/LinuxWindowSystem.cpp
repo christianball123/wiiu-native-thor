@@ -26,6 +26,12 @@ bool WindowSystem::CreateVulkanSurface(void* vkInstance, WindowHandleInfo& windo
 	return s_hooks.createSurface && s_hooks.createSurface(vkInstance, window, vkSurfaceOut);
 }
 
+void WindowSystem::DrawOverlay(bool padView)
+{
+	if (s_hooks.drawOverlay)
+		s_hooks.drawOverlay(padView);
+}
+
 void WindowSystem::PublishPadFrame(const void* pixels, uint32 width, uint32 height, uint32 rowPitch, bool bgra)
 {
 	if (s_hooks.publishPadFrame)
