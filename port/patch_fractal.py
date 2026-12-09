@@ -347,6 +347,73 @@ edit("src/audio/CubebAPI.cpp", "cubeb latency floor",
 	}
 """)
 
+# ---- 6b2. audio stretching: when the game runs slower than its 60 fps its sound comes too slowly; it is stretched (same pitch)
+#            instead of running dry every few ms (crackling). WIIU_NATIVE_AUDIO_STRETCH=0 or the in-game menu turns it off ----
+edit("src/audio/CMakeLists.txt", "audio stretch source",
+     """		CubebAPI.cpp
+		CubebAPI.h
+""", """		CubebAPI.cpp
+		CubebAPI.h
+		AudioStretch.cpp
+		AudioStretch.h
+""")
+edit("src/audio/CubebAPI.h", "audio stretch member",
+     """	std::vector<uint8> m_buffer;
+	static long data_cb(""", """	std::vector<uint8> m_buffer;
+	class AudioStretch* m_stretch = nullptr; // Wii U Native for Linux
+	static long data_cb(""")
+edit("src/audio/CubebAPI.cpp", "audio stretch include",
+     """#include "CubebAPI.h"
+#include <atomic>
+""", """#include "CubebAPI.h"
+#include "AudioStretch.h"
+#include <atomic>
+""")
+edit("src/audio/CubebAPI.cpp", "audio stretch in the callback",
+     """	std::unique_lock lock(thisptr->m_mutex);
+	if (thisptr->m_buffer.empty())
+	{
+		// we got no data, just write silence""", """	std::unique_lock lock(thisptr->m_mutex);
+	// Wii U Native for Linux: stretched playback (AudioStretch.h)
+	if (thisptr->m_stretch && thisptr->m_bitsPerSample == 16 && AudioStretch::IsEnabled())
+	{
+		const uint32 target = std::max<uint32>(thisptr->GetAudioDelay(), 4) * thisptr->m_samplesPerBlock;
+		const uint32 silent = thisptr->m_stretch->Process(thisptr->m_buffer, (int16_t*)outputbuffer, (uint32)nframes, target);
+		lock.unlock();
+		if (silent)
+		{
+			s_underrunCallbacks.fetch_add(1, std::memory_order_relaxed);
+			s_underrunBytes.fetch_add((size_t)silent * thisptr->m_channels * 2, std::memory_order_relaxed);
+		}
+		return nframes;
+	}
+	if (thisptr->m_buffer.empty())
+	{
+		// we got no data, just write silence""")
+edit("src/audio/CubebAPI.cpp", "audio stretch create",
+     """	uint32 latency = 1;
+	cubeb_get_min_latency(s_context, &output_params, &latency);
+""", """	if (const char* st = getenv("WIIU_NATIVE_AUDIO_STRETCH"); !(st && *st == '0'))
+	{
+		m_stretch = new AudioStretch();
+		m_stretch->Reset(channels);
+	}
+	uint32 latency = 1;
+	cubeb_get_min_latency(s_context, &output_params, &latency);
+""")
+edit("src/audio/CubebAPI.cpp", "audio stretch free",
+     """		cubeb_stream_destroy(m_stream);
+	}
+}""", """		cubeb_stream_destroy(m_stream);
+	}
+	delete m_stretch;
+}""")
+
+edit("src/audio/CubebAPI.cpp", "audio stretch queue target",
+     """	return m_buffer.size() < GetAudioDelay() * m_bytesPerBlock;""",
+     """	const uint32 blocks = (m_stretch && AudioStretch::IsEnabled()) ? std::max<uint32>(GetAudioDelay(), 8) : GetAudioDelay();
+	return m_buffer.size() < blocks * m_bytesPerBlock;""")
+
 # ---- 6c. tunables for one run: WIIU_NATIVE_TUNABLES="key=value,key=value" (the launcher's Graphics: Accurate) ----
 edit("src/Cafe/HW/Latte/Core/LattePerfLog.cpp", "tunables from the environment",
      """			for (auto& [k, v] : s_values)

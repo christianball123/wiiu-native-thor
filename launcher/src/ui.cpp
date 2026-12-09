@@ -582,6 +582,13 @@ static void screen_game_settings() {
     section("Graphics");
     { std::string v = graphics_mode(g.tid);
       if (choice_row("Graphics", "Accurate turns off GPU shortcuts that can make textures flicker (a little slower). Also in the in-game menu.", {{"fast", "Fast"}, {"accurate", "Accurate"}}, v, w)) C.set(g.tid + ".graphics", v); }
+    { std::string v = C.game(g.tid, "tv_res", "720");
+      if (choice_row("TV resolution", "A smaller picture runs faster when the GPU is the slow part (uses the game's resolution pack)", {{"720", "1280x720"}, {"540", "960x540"}, {"360", "640x360"}}, v, w)) C.set(g.tid + ".tv_res", v); }
+    { std::string v = C.game(g.tid, "gpu_mode", "auto");
+      if (choice_row("GPU mode", "Tiled or Direct rendering on the Thor's GPU: try the other one if a game is slow or flickers", {{"auto", "Auto"}, {"tiled", "Tiled"}, {"direct", "Direct"}}, v, w)) C.set(g.tid + ".gpu_mode", v); }
+    section("Sound");
+    { std::string v = C.game(g.tid, "audio_stretch", "1");
+      if (choice_row("Slow-down sound", "When the game runs below full speed, stretch its sound smoothly instead of crackling", {{"1", "Smooth"}, {"0", "Off"}}, v, w)) C.set(g.tid + ".audio_stretch", v); }
     section("Speed");
     tog("max_clocks", "Max clocks", clocks_helper_installed() ? "CPU and GPU at their highest clocks while this game runs" : "Set up max clocks in Settings first", "1");
     tog("code_cache", "Code cache", "Translate ahead of time the code this game used in earlier sessions", "1");

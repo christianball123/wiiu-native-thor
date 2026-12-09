@@ -33,6 +33,8 @@
 #include "input/emulated/ProController.h"
 #include "audio/IAudioAPI.h"
 #include "audio/CubebAPI.h"
+#include "audio/AudioStretch.h"
+#include "Cafe/GraphicPack/GraphicPack2.h"
 #include "gui/linuxgui/LinuxWindowSystem.h"
 #include "Cafe/Filesystem/fsc.h"
 
@@ -310,6 +312,10 @@ namespace
 		bool padAudio = false;
 		bool fpsCounter = false;
 		std::string graphics = "fast";
+		bool stretch = true;         // stretch the sound while the game runs slow (instead of crackling)
+		std::string tvRes = "720";   // 720 / 540 / 360: the game's TV picture size (graphic pack preset); after a restart
+		std::string gpuMode = "auto"; // auto / tiled / direct: Turnip's rendering mode; after a restart
+		std::string tvResStart, gpuModeStart; // what this run started with
 	} g_set;
 	struct MenuView
 	{
@@ -325,9 +331,38 @@ namespace
 	int g_exitCode = 0;
 	void create_audio(bool tv, sint32 volume);
 
-	enum MenuItem { MI_Resume, MI_Screens, MI_Volume, MI_AudioBuffer, MI_PadSpeaker, MI_Fps, MI_Graphics, MI_Restart, MI_Quit, MI_Count };
+	enum MenuItem { MI_Resume, MI_Screens, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Restart, MI_Quit, MI_Count };
 
+	std::string tvres_name(const std::string& r) { return r == "540" ? "960x540 (faster)" : r == "360" ? "640x360 (fastest)" : "1280x720 (normal)"; }
+	std::string gpumode_name(const std::string& m) { return m == "tiled" ? "Tiled" : m == "direct" ? "Direct" : "Auto"; }
 	std::string buffer_name(int b) { return b <= 2 ? "Small (less delay)" : b >= 8 ? "Large (smoothest)" : "Normal"; }
+
+	// the TV resolution: the game's resolution graphic pack (from the cemu_graphic_packs collection), preset "<w>x<h>"
+	void apply_tv_resolution(const std::string& res)
+	{
+		if (res != "540" && res != "360")
+			return;
+		const std::string want = res == "540" ? "960x540" : "640x360";
+		const uint64 tid = CafeSystem::GetForegroundTitleId();
+		for (const auto& gp : GraphicPack2::GetGraphicPacks())
+		{
+			if (!gp->ContainsTitleId(tid))
+				continue;
+			for (const auto& preset : gp->GetPresets())
+			{
+				const auto pos = preset->name.find(want);
+				if (pos == std::string::npos || (pos > 0 && isdigit((unsigned char)preset->name[pos - 1])))
+					continue;
+				gp->SetEnabled(true);
+				if (gp->SetActivePreset(preset->category, preset->name))
+				{
+					log(fmt::format("TV resolution {}: {} [{}]", want, gp->GetVirtualPath(), preset->name));
+					return;
+				}
+			}
+		}
+		log(fmt::format("TV resolution {}: this game has no graphic pack preset for it", want));
+	}
 
 	void menu_publish()
 	{
@@ -343,6 +378,9 @@ namespace
 			case MI_Screens: v.rows.push_back({"Screens", swapped ? "GamePad on top" : "TV on top"}); break;
 			case MI_Volume: v.rows.push_back({"Volume", std::to_string(g_set.volume) + "%"}); break;
 			case MI_AudioBuffer: v.rows.push_back({"Audio buffer", buffer_name(g_set.audioBuffer)}); break;
+			case MI_Stretch: v.rows.push_back({"Slow-down sound", g_set.stretch ? "Smooth" : "Off"}); break;
+			case MI_TvRes: v.rows.push_back({"TV resolution", tvres_name(g_set.tvRes) + (g_set.tvRes != g_set.tvResStart ? "  (after a restart)" : "")}); break;
+			case MI_GpuMode: v.rows.push_back({"GPU mode", gpumode_name(g_set.gpuMode) + (g_set.gpuMode != g_set.gpuModeStart ? "  (after a restart)" : "")}); break;
 			case MI_PadSpeaker: v.rows.push_back({"GamePad speaker", g_set.padAudio ? "On" : "Off"}); break;
 			case MI_Fps: v.rows.push_back({"Frame rate counter", g_set.fpsCounter ? "On" : "Off"}); break;
 			case MI_Graphics: v.rows.push_back({"Graphics", std::string(g_set.graphics == "accurate" ? "Accurate" : "Fast") + (g_set.graphics != g_opt.graphics ? "  (after a restart)" : "")}); break;
@@ -354,6 +392,12 @@ namespace
 			v.note = "Accurate turns off GPU shortcuts that can make textures flicker. It is a little slower.";
 		else if (g_menuSel == MI_AudioBuffer)
 			v.note = "Crackling sound: make it larger. A smaller buffer means less delay.";
+		else if (g_menuSel == MI_Stretch)
+			v.note = "When the game runs below full speed its sound is stretched smoothly instead of crackling.";
+		else if (g_menuSel == MI_TvRes)
+			v.note = "A smaller picture is faster when the GPU is the slow part. Choose Restart game to use it.";
+		else if (g_menuSel == MI_GpuMode)
+			v.note = "Try the other one if the game is slow or the picture flickers. Choose Restart game to use it.";
 		else if (g_menuSel == MI_Screens)
 			v.note = "Swaps the TV and GamePad pictures between the screens (also Select + R).";
 		std::lock_guard lock(g_menuMutex);
@@ -406,6 +450,29 @@ namespace
 			g_set.audioBuffer = steps[i];
 			IAudioAPI::SetAudioDelay(g_set.audioBuffer);
 			ini_set(g_tid + ".audio_buffer", std::to_string(g_set.audioBuffer));
+			break;
+		}
+		case MI_Stretch:
+			g_set.stretch = !g_set.stretch;
+			AudioStretch::SetEnabled(g_set.stretch);
+			ini_set(g_tid + ".audio_stretch", g_set.stretch ? "1" : "0");
+			break;
+		case MI_TvRes:
+		{
+			static const char* steps[] = {"720", "540", "360"};
+			int i = g_set.tvRes == "540" ? 1 : g_set.tvRes == "360" ? 2 : 0;
+			i = dir == 0 ? (i + 1) % 3 : std::clamp(i + dir, 0, 2);
+			g_set.tvRes = steps[i];
+			ini_set(g_tid + ".tv_res", g_set.tvRes);
+			break;
+		}
+		case MI_GpuMode:
+		{
+			static const char* steps[] = {"auto", "tiled", "direct"};
+			int i = g_set.gpuMode == "tiled" ? 1 : g_set.gpuMode == "direct" ? 2 : 0;
+			i = dir == 0 ? (i + 1) % 3 : std::clamp(i + dir, 0, 2);
+			g_set.gpuMode = steps[i];
+			ini_set(g_tid + ".gpu_mode", g_set.gpuMode);
 			break;
 		}
 		case MI_PadSpeaker:
@@ -917,7 +984,7 @@ int main(int argc, char** argv)
 	// Graphics: Accurate turns off Fractal's GPU shortcuts that can leave stale textures, depth or barriers behind (flicker)
 	if (g_opt.graphics == "accurate" && !getenv("WIIU_NATIVE_TUNABLES"))
 		setenv("WIIU_NATIVE_TUNABLES", "accurate_barriers=1,depth_store_none=0,frag_only_barriers=0,tex_sync_skip_superseded=0,tex_sync_batch_slices=0,"
-			"bufcache_mark_skip=0,vk_mark_ds_cache=0,vk_dedup_ds=0,selfdep_keep=0", 1);
+			"bufcache_mark_skip=0,vk_mark_ds_cache=0,vk_dedup_ds=0,selfdep_keep=0,selfdep_copy_max_per_frame=1000000,nan_bits=1,nan_clamp=1", 1);
 	set_paths(argv[0]);
 	LinuxWindowSystem::Hooks hooks;
 	hooks.surfaceExtensions = sdl_surface_extensions;
@@ -968,9 +1035,29 @@ int main(int argc, char** argv)
 	g_set.padAudio = g_opt.padAudio;
 	g_set.fpsCounter = game_setting("fps_counter", "0") == "1";
 	g_set.graphics = g_opt.graphics;
+	g_set.stretch = game_setting("audio_stretch", "1") != "0";
+	g_set.tvRes = game_setting("tv_res", "720");
+	g_set.gpuMode = game_setting("gpu_mode", "auto");
+	g_set.tvResStart = g_set.tvRes;
+	g_set.gpuModeStart = g_set.gpuMode;
+	AudioStretch::SetEnabled(g_set.stretch);
 	IAudioAPI::SetAudioDelay(g_set.audioBuffer);
+	// GPU mode, before the Vulkan driver reads its environment: tiled = Turnip's normal tiled rendering (GMEM),
+	// direct = straight to memory (TU_DEBUG=sysmem), auto = the game profile's choice (Fractal: direct unless it says otherwise)
+	if (g_set.gpuMode == "tiled")
+		setenv("WIIU_NATIVE_NO_TU_SYSMEM", "1", 1);
+	else if (g_set.gpuMode == "direct")
+	{
+		const char* prev = getenv("TU_DEBUG");
+		if (!prev || !strstr(prev, "sysmem"))
+			setenv("TU_DEBUG", (prev && *prev) ? (std::string(prev) + ",sysmem").c_str() : "sysmem", 1);
+	}
+	// the graphic packs (the ones on by default fix games; the TV resolution picks a preset of the game's resolution pack)
+	GraphicPack2::LoadAll();
+	apply_tv_resolution(g_set.tvRes);
 	apply_fps();
-	log(fmt::format("graphics {}, audio buffer {} blocks, volume {}%", g_opt.graphics, g_set.audioBuffer, g_set.volume));
+	log(fmt::format("graphics {}, audio buffer {} blocks, volume {}%, sound stretching {}, TV {}, GPU mode {}", g_opt.graphics, g_set.audioBuffer, g_set.volume,
+		g_set.stretch ? "on" : "off", g_set.tvRes, g_set.gpuMode));
 
 	// the TV window (the top screen)
 	SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE;
