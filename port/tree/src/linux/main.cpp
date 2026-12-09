@@ -60,6 +60,15 @@ namespace
 	} g_opt;
 
 	std::atomic_bool g_quit = false;
+
+	// once the emulator is initialised its threads are running: leaving through main's return would destroy them while joinable
+	[[noreturn]] void quit_now(int rc)
+	{
+		cemuLog_waitForFlush(std::chrono::milliseconds(500));
+		fflush(stdout);
+		fflush(stderr);
+		_exit(rc);
+	}
 	SDL_Window* g_window = nullptr;
 	BottomLink g_bottom;
 
@@ -621,7 +630,7 @@ int main(int argc, char** argv)
 	LinuxWindowSystem::SetHooks(hooks);
 
 	if (!g_opt.listOut.empty())
-		return list_games();
+		quit_now(list_games());
 	if (g_opt.game.empty())
 	{
 		fprintf(stderr, "usage: wiiu-run [options] <game>\n");
@@ -651,7 +660,7 @@ int main(int argc, char** argv)
 	if (rc != 0)
 	{
 		SDL_Quit();
-		return rc;
+		quit_now(rc);
 	}
 	log(fmt::format("{} ({:016x}, v{})", CafeSystem::GetForegroundTitleName(), CafeSystem::GetForegroundTitleId(), CafeSystem::GetForegroundTitleVersion()));
 	if (g_opt.codeCache)
@@ -665,7 +674,7 @@ int main(int argc, char** argv)
 	if (!g_window)
 	{
 		log(std::string("window: ") + SDL_GetError());
-		return 6;
+		quit_now(6);
 	}
 	SDL_HideCursor();
 	auto& wi = WindowSystem::GetWindowInfo();
@@ -687,7 +696,7 @@ int main(int argc, char** argv)
 	catch (const std::exception& e)
 	{
 		log(std::string("Vulkan: ") + e.what());
-		return 6;
+		quit_now(6);
 	}
 
 	refresh_pads();
@@ -840,5 +849,5 @@ int main(int argc, char** argv)
 		_exit(0);
 	}).detach();
 	CafeSystem::ShutdownTitle();
-	_exit(0);
+	quit_now(0);
 }
