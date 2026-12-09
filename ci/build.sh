@@ -53,7 +53,7 @@ export VCPKG_FORCE_SYSTEM_BINARIES=1
 cmake -S "$W/fractal" -B "$W/fb" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_PREFIX_PATH="$PFX" -DSDL3_DIR="$PFX/lib/cmake/SDL3" -DVCPKG_TARGET_TRIPLET=arm64-linux \
   -DEMULATOR_VERSION_MAJOR="$(echo "$VER" | cut -d. -f1)" -DEMULATOR_VERSION_MINOR="$(echo "$VER" | cut -d. -f2)" -DEMULATOR_VERSION_PATCH="$(echo "$VER" | cut -d. -f3)"
-cmake --build "$W/fb" -j"$J" --target wiiu-run
+cmake --build "$W/fb" -j"$J" --target wiiu-run -- -k 0
 
 say "the bottom-screen window (wiiu-bottom)"
 cmake -S "$HERE/bottom" -B "$W/bb" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PFX" >/dev/null

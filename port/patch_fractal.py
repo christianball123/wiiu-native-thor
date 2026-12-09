@@ -72,6 +72,11 @@ edit("vcpkg.json", "boost-iostreams everywhere",
       "name": "boost-iostreams",
       "platform": "android"
     },''', '''    "boost-iostreams",''')
+edit("vcpkg.json", "boost-stacktrace everywhere",
+     '''    {
+      "name": "boost-stacktrace",
+      "platform": "android"
+    },''', '''    "boost-stacktrace",''')
 edit("vcpkg.json", "boost-context everywhere",
      '''    {
       "name": "boost-context",
