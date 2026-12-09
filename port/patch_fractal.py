@@ -448,6 +448,33 @@ edit("src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp", "present mode fall
 			return VK_PRESENT_MODE_MAILBOX_KHR;
 """)
 
+# ---- 6b4. big cores: Fractal kept the CPUs within 75% of the fastest one's capacity. ArmadaOS's kernel reports the AYN Thor's
+#            (Snapdragon 8 Gen 2) middle cores below that, so the three emulated cores, the GPU thread and the texture
+#            decoders were all pinned to the one prime core (mask 0x80, Yoshi's Woolly World at 45 fps). Now: every CPU but
+#            the little cluster, and no pinning at all if that leaves fewer than 4 ----
+edit("src/util/helpers/helpers.cpp", "big cores: all but the little cluster",
+     """		const uint64 largest = *std::max_element(capacity.begin(), capacity.end());
+		uint64 mask = 0;
+		for (size_t cpu = 0; cpu < capacity.size(); cpu++)
+			if (capacity[cpu] * 4 >= largest * 3)
+				mask |= 1ull << cpu;
+		const uint64 all = capacity.size() >= 64 ? ~0ull : (1ull << capacity.size()) - 1;
+		return mask == all ? 0 : mask;""",
+     """		const uint64 largest = *std::max_element(capacity.begin(), capacity.end());
+		const uint64 smallest = *std::min_element(capacity.begin(), capacity.end());
+		if (smallest * 4 >= largest * 3)
+			return 0; // no little cluster
+		uint64 mask = 0;
+		int count = 0;
+		for (size_t cpu = 0; cpu < capacity.size(); cpu++)
+			if (capacity[cpu] > smallest)
+			{
+				mask |= 1ull << cpu;
+				count++;
+			}
+		const uint64 all = capacity.size() >= 64 ? ~0ull : (1ull << capacity.size()) - 1;
+		return (mask == all || count < 4) ? 0 : mask;""")
+
 # ---- 6c. tunables for one run: WIIU_NATIVE_TUNABLES="key=value,key=value" (the launcher's Graphics: Accurate) ----
 edit("src/Cafe/HW/Latte/Core/LattePerfLog.cpp", "tunables from the environment",
      """			for (auto& [k, v] : s_values)
