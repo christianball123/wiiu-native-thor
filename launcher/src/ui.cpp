@@ -652,6 +652,7 @@ static void screen_game_settings() {
     section("Controls");
     { std::string v = C.game(g.tid, "buttons", "position");
       if (choice_row("A / B / X / Y", "Where the Wii U's A, B, X and Y buttons are on this controller", {{"position", "By position (as on a Wii U)"}, {"labels", "By the letters printed"}}, v, w)) C.set(g.tid + ".buttons", v); }
+    tog("gyro", "Gyro", "Tilting the Thor moves the GamePad's motion controls (aiming, steering). Also in the in-game menu.", "1");
     section("Graphics");
     { std::string v = graphics_mode(g.tid);
       if (choice_row("Graphics", "Accurate turns off GPU shortcuts that can make textures flicker (a little slower). Also in the in-game menu.", {{"fast", "Fast"}, {"accurate", "Accurate"}}, v, w)) C.set(g.tid + ".graphics", v); }

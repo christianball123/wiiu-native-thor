@@ -391,8 +391,11 @@ namespace
 	int g_menuSel = 0;
 	int g_exitCode = 0;
 	void create_audio(bool tv, sint32 volume);
+	void refresh_pads();
+	extern bool g_gyroOn;
+	extern SDL_Gamepad* g_gyroPad;
 
-	enum MenuItem { MI_Resume, MI_Screens, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Vsync, MI_Restart, MI_Quit, MI_Count };
+	enum MenuItem { MI_Resume, MI_Screens, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Gyro, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Vsync, MI_Restart, MI_Quit, MI_Count };
 
 	std::string tvres_name(const std::string& r) { return r == "540" ? "960x540 (faster)" : r == "360" ? "640x360 (fastest)" : "1280x720 (normal)"; }
 	std::string gpumode_name(const std::string& m) { return m == "tiled" ? "Tiled" : m == "direct" ? "Direct" : "Auto"; }
@@ -444,6 +447,7 @@ namespace
 			case MI_GpuMode: v.rows.push_back({"GPU mode", gpumode_name(g_set.gpuMode) + (g_set.gpuMode != g_set.gpuModeStart ? "  (after a restart)" : "")}); break;
 			case MI_Vsync: v.rows.push_back({"Frame pacing", std::string(g_set.vsync == "fifo" ? "Vsync" : "Smooth") + (g_set.vsync != g_set.vsyncStart ? "  (after a restart)" : "")}); break;
 			case MI_PadSpeaker: v.rows.push_back({"GamePad speaker", g_set.padAudio ? "On" : "Off"}); break;
+			case MI_Gyro: v.rows.push_back({"Gyro", g_gyroOn ? (g_gyroPad ? "On" : "On (no sensor found)") : "Off"}); break;
 			case MI_Fps: v.rows.push_back({"Frame rate counter", g_set.fpsCounter ? "On" : "Off"}); break;
 			case MI_Graphics: v.rows.push_back({"Graphics", std::string(g_set.graphics == "accurate" ? "Accurate" : "Fast") + (g_set.graphics != g_opt.graphics ? "  (after a restart)" : "")}); break;
 			case MI_Restart: v.rows.push_back({"Restart game", ""}); break;
@@ -462,6 +466,8 @@ namespace
 			v.note = "Try the other one if the game is slow or the picture flickers. Choose Restart game to use it.";
 		else if (g_menuSel == MI_Vsync)
 			v.note = "Smooth never makes the game wait for the screen (fastest). Vsync waits for every refresh (no tearing).";
+		else if (g_menuSel == MI_Gyro)
+			v.note = "Tilting the Thor moves the GamePad's motion controls (aiming, steering).";
 		else if (g_menuSel == MI_Screens)
 			v.note = "Swaps the TV and GamePad pictures between the screens (also Select + R).";
 		std::lock_guard lock(g_menuMutex);
@@ -554,6 +560,11 @@ namespace
 			}
 			ini_set(g_tid + ".pad_audio", g_set.padAudio ? "1" : "0");
 			break;
+		case MI_Gyro:
+			g_gyroOn = !g_gyroOn;
+			ini_set(g_tid + ".gyro", g_gyroOn ? "1" : "0");
+			refresh_pads();
+			break;
 		case MI_Fps:
 			g_set.fpsCounter = !g_set.fpsCounter;
 			apply_fps();
@@ -639,6 +650,53 @@ namespace
 		std::string uuid;
 	};
 	std::vector<Pad> g_pads;
+
+	// ---- gyro: the motion sensors of a controller (the Thor's, through ArmadaOS's Steam Deck emulation) for the GamePad ----
+	// Steam hides the real controller behind its virtual one (SDL_GAMECONTROLLER_IGNORE_DEVICES), and the virtual one has no
+	// sensors: the hidden ones are opened here too, but only for their sensors, never for buttons
+	bool g_gyroOn = true;
+	std::vector<std::pair<uint16, uint16>> g_steamHidden; // vendor/product pairs Steam asked games to ignore
+	SDL_Gamepad* g_gyroPad = nullptr;   // where the sensor events come from
+	bool g_gyroOwned = false;           // opened only for its sensors
+	float g_accel[3] = {0, -9.81f, 0};
+
+	void gyro_parse_hidden()
+	{
+		const char* list = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+		if (!list || !*list)
+			return;
+		std::string all = list;
+		size_t a = 0;
+		while (a < all.size())
+		{
+			size_t b = all.find(',', a);
+			if (b == std::string::npos)
+				b = all.size();
+			std::string item = all.substr(a, b - a);
+			a = b + 1;
+			const size_t slash = item.find('/');
+			if (slash == std::string::npos)
+				continue;
+			try
+			{
+				g_steamHidden.push_back({(uint16)std::stoul(item.substr(0, slash), nullptr, 0), (uint16)std::stoul(item.substr(slash + 1), nullptr, 0)});
+			}
+			catch (...)
+			{
+			}
+		}
+		// every device is listed; the hidden ones only for their sensors (refresh_pads)
+		SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
+	}
+	bool gyro_hidden(SDL_JoystickID id)
+	{
+		const uint16 v = SDL_GetGamepadVendorForID(id), p = SDL_GetGamepadProductForID(id);
+		for (auto& [hv, hp] : g_steamHidden)
+			if (hv == v && hp == p)
+				return true;
+		return false;
+	}
+	bool gyro_capable(SDL_Gamepad* gp) { return gp && SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(gp, SDL_SENSOR_ACCEL); }
 	bool g_hotkeyMask = false; // the buttons of a hotkey are kept from the game until they are let go
 
 	void apply_mappings()
@@ -696,11 +754,29 @@ namespace
 		for (auto& p : g_pads)
 			SDL_CloseGamepad(p.gp);
 		g_pads.clear();
+		if (g_gyroPad && g_gyroOwned)
+			SDL_CloseGamepad(g_gyroPad);
+		g_gyroPad = nullptr;
+		g_gyroOwned = false;
 		int n = 0;
 		SDL_JoystickID* ids = SDL_GetGamepads(&n);
 		std::vector<ControllerManager::ControllerInfo> infos;
+		SDL_Gamepad* hiddenGyro = nullptr;
 		for (int i = 0; i < n; i++)
 		{
+			if (gyro_hidden(ids[i]))
+			{
+				// a controller Steam hides: its sensors only
+				if (g_gyroOn && !hiddenGyro)
+				{
+					SDL_Gamepad* gp = SDL_OpenGamepad(ids[i]);
+					if (gyro_capable(gp))
+						hiddenGyro = gp;
+					else if (gp)
+						SDL_CloseGamepad(gp);
+				}
+				continue;
+			}
 			SDL_Gamepad* gp = SDL_OpenGamepad(ids[i]);
 			if (!gp)
 				continue;
@@ -719,8 +795,55 @@ namespace
 			g_pads.push_back(p);
 		}
 		SDL_free(ids);
+		// gyro: the first controller in use that has it, else a hidden one; its motion goes to the GamePad (controller 1)
+		if (g_gyroOn && !g_pads.empty())
+		{
+			for (auto& p : g_pads)
+				if (gyro_capable(p.gp))
+				{
+					g_gyroPad = p.gp;
+					break;
+				}
+			if (!g_gyroPad && hiddenGyro)
+			{
+				g_gyroPad = hiddenGyro;
+				g_gyroOwned = true;
+				hiddenGyro = nullptr;
+			}
+		}
+		if (hiddenGyro)
+			SDL_CloseGamepad(hiddenGyro);
+		if (g_gyroPad)
+		{
+			SDL_SetGamepadSensorEnabled(g_gyroPad, SDL_SENSOR_GYRO, true);
+			SDL_SetGamepadSensorEnabled(g_gyroPad, SDL_SENSOR_ACCEL, true);
+			infos[0].hasMotion = true;
+			log(fmt::format("gyro: from {}{} ({:.0f} Hz)", SDL_GetGamepadName(g_gyroPad) ? SDL_GetGamepadName(g_gyroPad) : "a controller",
+				g_gyroOwned ? " (the controller Steam hides)" : "", SDL_GetGamepadSensorDataRate(g_gyroPad, SDL_SENSOR_GYRO)));
+		}
+		else if (g_gyroOn)
+			log("gyro: no controller with motion sensors was found");
 		ControllerManager::instance().set_controllers(infos);
 		apply_mappings();
+	}
+
+	// a sensor event: accelerometer kept, gyro sent with the newest accelerometer (units and axes as the Android app sends them)
+	void gyro_event(const SDL_GamepadSensorEvent& ev)
+	{
+		if (!g_gyroOn || !g_gyroPad || g_pads.empty() || ev.which != SDL_GetGamepadID(g_gyroPad))
+			return;
+		if (ev.sensor == SDL_SENSOR_ACCEL)
+		{
+			g_accel[0] = ev.data[0];
+			g_accel[1] = ev.data[1];
+			g_accel[2] = ev.data[2];
+			return;
+		}
+		if (ev.sensor != SDL_SENSOR_GYRO)
+			return;
+		constexpr float g = 9.80665f;
+		const auto ts = ev.sensor_timestamp ? std::chrono::steady_clock::time_point{std::chrono::nanoseconds(ev.sensor_timestamp)} : std::chrono::steady_clock::now();
+		ControllerManager::instance().process_motion(g_pads[0].uuid, ts, ev.data[0], -ev.data[1], -ev.data[2], -g_accel[0] / g, g_accel[1] / g, g_accel[2] / g);
 	}
 
 	class RumbleCallbacks : public ControllerManager::ControllerCallbacks
@@ -1155,7 +1278,8 @@ int main(int argc, char** argv)
 	// Game Mode (gamescope): its Xwayland, like the other games
 	if (getenv("GAMESCOPE_WAYLAND_DISPLAY") && getenv("DISPLAY") && !getenv("SDL_VIDEODRIVER"))
 		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
-	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
+	gyro_parse_hidden();
+	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS | SDL_INIT_SENSOR))
 	{
 		log(std::string("SDL_Init: ") + SDL_GetError());
 		return 6;
@@ -1178,6 +1302,7 @@ int main(int argc, char** argv)
 	g_set.audioBuffer = std::clamp(atoi(game_setting("audio_buffer", "4").c_str()), 1, 16);
 	g_set.padAudio = g_opt.padAudio;
 	g_set.fpsCounter = game_setting("fps_counter", "0") == "1";
+	g_gyroOn = game_setting("gyro", "1") != "0";
 	g_set.graphics = g_opt.graphics;
 	g_set.stretch = game_setting("audio_stretch", "1") != "0";
 	g_set.tvRes = game_setting("tv_res", "720");
@@ -1282,6 +1407,9 @@ int main(int argc, char** argv)
 			case SDL_EVENT_GAMEPAD_ADDED:
 			case SDL_EVENT_GAMEPAD_REMOVED:
 				refresh_pads();
+				break;
+			case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+				gyro_event(e.gsensor);
 				break;
 			case SDL_EVENT_KEY_DOWN:
 				if (e.key.key == SDLK_F11)
