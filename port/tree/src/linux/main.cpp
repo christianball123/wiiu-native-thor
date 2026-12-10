@@ -1287,7 +1287,10 @@ int main(int argc, char** argv)
 	// Game Mode (gamescope): its Xwayland, like the other games
 	if (getenv("GAMESCOPE_WAYLAND_DISPLAY") && getenv("DISPLAY") && !getenv("SDL_VIDEODRIVER"))
 		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
-	gyro_parse_hidden();
+	// the controller Steam hides is left alone: SDL opening it (HIDAPI) stopped Steam's controller from working on the Thor.
+	// WIIU_NATIVE_GYRO_HIDDEN=1 still tries it, for gyro from the hidden controller
+	if (const char* gh = getenv("WIIU_NATIVE_GYRO_HIDDEN"); gh && *gh == '1')
+		gyro_parse_hidden();
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS | SDL_INIT_SENSOR))
 	{
 		log(std::string("SDL_Init: ") + SDL_GetError());
