@@ -372,7 +372,8 @@ namespace
 		bool padAudio = false;
 		bool fpsCounter = false;
 		std::string graphics = "fast";
-		bool stretch = true;         // stretch the sound while the game runs slow (instead of crackling)
+		bool stretch = true;
+		bool bottomFill = true;      // the GamePad picture stretched over the whole bottom screen         // stretch the sound while the game runs slow (instead of crackling)
 		std::string tvRes = "720";   // 720 / 540 / 360: the game's TV picture size (graphic pack preset); after a restart
 		std::string gpuMode = "auto"; // auto / tiled / direct: Turnip's rendering mode; after a restart
 		std::string vsync = "smooth"; // smooth (Mailbox/Immediate) / fifo; after a restart
@@ -395,7 +396,7 @@ namespace
 	extern bool g_gyroOn;
 	extern SDL_Gamepad* g_gyroPad;
 
-	enum MenuItem { MI_Resume, MI_Screens, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Gyro, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Vsync, MI_Restart, MI_Quit, MI_Count };
+	enum MenuItem { MI_Resume, MI_Screens, MI_BottomFill, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Gyro, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Vsync, MI_Restart, MI_Quit, MI_Count };
 
 	std::string tvres_name(const std::string& r) { return r == "540" ? "960x540 (faster)" : r == "360" ? "640x360 (fastest)" : "1280x720 (normal)"; }
 	std::string gpumode_name(const std::string& m) { return m == "tiled" ? "Tiled" : m == "direct" ? "Direct" : "Auto"; }
@@ -447,6 +448,7 @@ namespace
 			case MI_GpuMode: v.rows.push_back({"GPU mode", gpumode_name(g_set.gpuMode) + (g_set.gpuMode != g_set.gpuModeStart ? "  (after a restart)" : "")}); break;
 			case MI_Vsync: v.rows.push_back({"Frame pacing", std::string(g_set.vsync == "fifo" ? "Vsync" : "Smooth") + (g_set.vsync != g_set.vsyncStart ? "  (after a restart)" : "")}); break;
 			case MI_PadSpeaker: v.rows.push_back({"GamePad speaker", g_set.padAudio ? "On" : "Off"}); break;
+			case MI_BottomFill: v.rows.push_back({"GamePad picture", g_set.bottomFill ? "Fill the screen" : "Fit (black bars)"}); break;
 			case MI_Gyro: v.rows.push_back({"Gyro", g_gyroOn ? (g_gyroPad ? "On" : "On (no sensor found)") : "Off"}); break;
 			case MI_Fps: v.rows.push_back({"Frame rate counter", g_set.fpsCounter ? "On" : "Off"}); break;
 			case MI_Graphics: v.rows.push_back({"Graphics", std::string(g_set.graphics == "accurate" ? "Accurate" : "Fast") + (g_set.graphics != g_opt.graphics ? "  (after a restart)" : "")}); break;
@@ -466,6 +468,8 @@ namespace
 			v.note = "Try the other one if the game is slow or the picture flickers. Choose Restart game to use it.";
 		else if (g_menuSel == MI_Vsync)
 			v.note = "Smooth never makes the game wait for the screen (fastest). Vsync waits for every refresh (no tearing).";
+		else if (g_menuSel == MI_BottomFill)
+			v.note = "Fill stretches the GamePad picture over the whole bottom screen, with no black bars.";
 		else if (g_menuSel == MI_Gyro)
 			v.note = "Tilting the Thor moves the GamePad's motion controls (aiming, steering).";
 		else if (g_menuSel == MI_Screens)
@@ -559,6 +563,11 @@ namespace
 				g_padAudio.reset();
 			}
 			ini_set(g_tid + ".pad_audio", g_set.padAudio ? "1" : "0");
+			break;
+		case MI_BottomFill:
+			g_set.bottomFill = !g_set.bottomFill;
+			g_bottom.SetFill(g_set.bottomFill);
+			ini_set(g_tid + ".bottom_fill", g_set.bottomFill ? "1" : "0");
 			break;
 		case MI_Gyro:
 			g_gyroOn = !g_gyroOn;
@@ -1303,6 +1312,8 @@ int main(int argc, char** argv)
 	g_set.padAudio = g_opt.padAudio;
 	g_set.fpsCounter = game_setting("fps_counter", "0") == "1";
 	g_gyroOn = game_setting("gyro", "1") != "0";
+	g_set.bottomFill = game_setting("bottom_fill", "1") != "0";
+	g_bottom.SetFill(g_set.bottomFill);
 	g_set.graphics = g_opt.graphics;
 	g_set.stretch = game_setting("audio_stretch", "1") != "0";
 	g_set.tvRes = game_setting("tv_res", "720");

@@ -190,6 +190,7 @@ void BottomLink::PublishFrame(const void* pixels, unsigned w, unsigned h, unsign
 	for (unsigned y = 0; y < h; y++)
 		memcpy(dst + (size_t)y * w * 4, src + (size_t)y * pitch, (size_t)w * 4);   // the window takes B,G,R,A as it is
 	WNB_STORE32(&hd->frame_bgra, bgra ? 1u : 0u);
+	WNB_STORE32(&hd->fill, m_fill ? 1u : 0u);
 	WNB_STORE32(&hd->frame_w, w);
 	WNB_STORE32(&hd->frame_h, h);
 	WNB_STORE64(&hd->frame_seq, seq);

@@ -41,6 +41,7 @@ typedef struct {
     uint32_t shown_frames;      /* helper: frames shown (for the log) */
     char     where[64];         /* helper: "x11 :1 (Game Mode)" etc., for the log */
     wnb_touch touch[WNB_TOUCH_RING];
+    uint32_t fill;              /* game: 1 = the picture stretched over the whole bottom screen (no black bars) */
 } wnb_header;
 
 #ifdef __cplusplus

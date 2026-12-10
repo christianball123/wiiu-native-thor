@@ -20,6 +20,7 @@ class BottomLink
 	void PublishFrame(const void* pixels, unsigned w, unsigned h, unsigned pitch, bool bgra); // GPU thread
 	std::string Where() const;
 	void Stop();
+	void SetFill(bool on) { m_fill = on; } // stretch the picture over the whole bottom screen
 
   private:
 	void* m_map = nullptr;
@@ -28,6 +29,7 @@ class BottomLink
 	int m_exitStatus = -1;
 	bool m_exited = false;
 	bool m_wasReady = false;
+	std::atomic_bool m_fill{false};
 	unsigned long long m_startTicks = 0;
 	uint32_t m_touchTail = 0;
 	int m_frameW = 0, m_frameH = 0;

@@ -162,6 +162,12 @@ static SDL_FRect fit_rect(int fw, int fh, int pw, int ph) {
     return r;
 }
 
+/* where the picture goes: as big as fits, or (fill) the whole bottom screen */
+static SDL_FRect place_rect(int fill, int fw, int fh, int pw, int ph) {
+    if (fill) { SDL_FRect r = {0, 0, (float)pw, (float)ph}; return r; }
+    return fit_rect(fw, fh, pw, ph);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s <map>\n", argv[0]); return 2; }
     const char *map_path = argv[1];
@@ -258,10 +264,13 @@ int main(int argc, char **argv) {
     unsigned tick = 0;
     int mouse_down = 0;
     SDL_FRect dst = fit_rect(1, 1, pw, ph);
+    int fill = 0;
 
     while (!g_stop && !WNB_LOAD32(&h->quit)) {
         if (host > 0 && kill(host, 0) != 0 && errno == ESRCH) { LOG("the game has exited"); break; }
 
+        int fill_now = WNB_LOAD32(&h->fill) ? 1 : 0;
+        if (fill_now != fill) { fill = fill_now; dst = place_rect(fill, tw, th, pw, ph); need_draw = 1; }
         uint64_t seq = WNB_LOAD64(&h->frame_seq);
         if (seq && seq != shown_seq) {
             int w = (int)WNB_LOAD32(&h->frame_w), hh = (int)WNB_LOAD32(&h->frame_h), bgra = (int)WNB_LOAD32(&h->frame_bgra);
@@ -271,7 +280,7 @@ int main(int argc, char **argv) {
                     tex = SDL_CreateTexture(ren, bgra ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, w, hh);
                     if (tex) { SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR); SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE); }
                     tw = w; th = hh; tbgra = bgra;
-                    dst = fit_rect(tw, th, pw, ph);
+                    dst = place_rect(fill, tw, th, pw, ph);
                 }
                 if (tex) SDL_UpdateTexture(tex, NULL, wnb_pixels(map, seq), w * 4);
                 shown_seq = seq;
@@ -304,7 +313,7 @@ int main(int argc, char **argv) {
                 SDL_GetWindowSizeInPixels(win, &pw, &ph);
                 WNB_STORE32(&h->panel_w, (uint32_t)pw);
                 WNB_STORE32(&h->panel_h, (uint32_t)ph);
-                dst = fit_rect(tw, th, pw, ph);
+                dst = place_rect(fill, tw, th, pw, ph);
                 need_draw = 1;
                 break;
             case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION:
