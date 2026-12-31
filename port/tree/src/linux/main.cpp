@@ -37,6 +37,7 @@
 #include "audio/CubebAPI.h"
 #include "audio/AudioStretch.h"
 #include "Cafe/GraphicPack/GraphicPack2.h"
+#include "Cafe/SaveState/SaveState.h"
 #include "gui/linuxgui/LinuxWindowSystem.h"
 #include "Cafe/Filesystem/fsc.h"
 
@@ -388,6 +389,60 @@ namespace
 	};
 	std::mutex g_menuMutex;
 	MenuView g_menuView;
+
+	// ---- save states (Fractal's 5 slots): done on a thread of their own, as they wait for the GPU thread ----
+	int g_stateSlot = 0;
+	std::atomic_bool g_stateBusy{false};
+	std::mutex g_stateMsgMutex;
+	std::string g_stateMsg; // the result of the last save or load, shown on the menu
+	void menu_publish();
+	std::string state_result(SaveState::Result r)
+	{
+		switch (r)
+		{
+		case SaveState::Result::Ok: return "done";
+		case SaveState::Result::FileNotFound: return "this slot is empty";
+		case SaveState::Result::TitleMismatch: return "this state is from another game";
+		case SaveState::Result::RpxMismatch: return "this state is from another version of the game";
+		case SaveState::Result::CorruptHeader: return "this state file is damaged";
+		case SaveState::Result::FreezeTimeout: return "the game was busy, try again";
+		case SaveState::Result::Busy: return "busy, try again";
+		case SaveState::Result::IoError: return "could not write the file";
+		default: return fmt::format("failed ({})", (int)r);
+		}
+	}
+	void state_run(bool save, int slot)
+	{
+		if (g_stateBusy.exchange(true))
+			return;
+		{
+			std::lock_guard l(g_stateMsgMutex);
+			g_stateMsg = save ? "Saving..." : "Loading...";
+		}
+		std::thread([save, slot] {
+			const auto r = save ? SaveState::SaveToSlot(slot, {}) : SaveState::LoadFromSlot(slot);
+			const std::string what = save ? fmt::format("Save to slot {}", slot + 1) : slot < 0 ? std::string("Undo load") : fmt::format("Load slot {}", slot + 1);
+			{
+				std::lock_guard l(g_stateMsgMutex);
+				g_stateMsg = what + ": " + state_result(r);
+			}
+			log(g_stateMsg);
+			g_stateBusy = false;
+			menu_publish();
+		}).detach();
+	}
+	std::string state_slot_text(int slot)
+	{
+		const auto info = SaveState::GetSlotInfo(CafeSystem::GetForegroundTitleId(), slot);
+		if (!info.exists)
+			return fmt::format("{}  (empty)", slot + 1);
+		char when[32] = "";
+		const time_t t = (time_t)info.timestampUnix;
+		struct tm tmv;
+		if (localtime_r(&t, &tmv))
+			strftime(when, sizeof(when), "%b %d  %H:%M", &tmv);
+		return fmt::format("{}  (saved {})", slot + 1, when);
+	}
 	bool g_menuOpen = false;
 	int g_menuSel = 0;
 	int g_exitCode = 0;
@@ -396,7 +451,7 @@ namespace
 	extern bool g_gyroOn;
 	extern SDL_Gamepad* g_gyroPad;
 
-	enum MenuItem { MI_Resume, MI_Screens, MI_BottomFill, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Gyro, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Vsync, MI_Restart, MI_Quit, MI_Count };
+	enum MenuItem { MI_Resume, MI_StateSlot, MI_SaveState, MI_LoadState, MI_UndoLoad, MI_Screens, MI_BottomFill, MI_Volume, MI_AudioBuffer, MI_Stretch, MI_PadSpeaker, MI_Gyro, MI_Fps, MI_Graphics, MI_TvRes, MI_GpuMode, MI_Vsync, MI_Restart, MI_Quit, MI_Count };
 
 	std::string tvres_name(const std::string& r) { return r == "540" ? "960x540 (faster)" : r == "360" ? "640x360 (fastest)" : "1280x720 (normal)"; }
 	std::string gpumode_name(const std::string& m) { return m == "tiled" ? "Tiled" : m == "direct" ? "Direct" : "Auto"; }
@@ -440,6 +495,10 @@ namespace
 			switch (i)
 			{
 			case MI_Resume: v.rows.push_back({"Resume", ""}); break;
+			case MI_StateSlot: v.rows.push_back({"Save state slot", state_slot_text(g_stateSlot)}); break;
+			case MI_SaveState: v.rows.push_back({"Save state", g_stateBusy ? "..." : ""}); break;
+			case MI_LoadState: v.rows.push_back({"Load state", g_stateBusy ? "..." : ""}); break;
+			case MI_UndoLoad: v.rows.push_back({"Undo load", SaveState::HasUndoSlot(CafeSystem::GetForegroundTitleId()) ? "" : "(nothing to undo)"}); break;
 			case MI_Screens: v.rows.push_back({"Screens", swapped ? "GamePad on top" : "TV on top"}); break;
 			case MI_Volume: v.rows.push_back({"Volume", std::to_string(g_set.volume) + "%"}); break;
 			case MI_AudioBuffer: v.rows.push_back({"Audio buffer", buffer_name(g_set.audioBuffer)}); break;
@@ -456,7 +515,12 @@ namespace
 			case MI_Quit: v.rows.push_back({"Quit game", ""}); break;
 			}
 		}
-		if (g_menuSel == MI_Graphics)
+		if (g_menuSel >= MI_StateSlot && g_menuSel <= MI_UndoLoad)
+		{
+			std::lock_guard l(g_stateMsgMutex);
+			v.note = g_stateMsg.empty() ? "Save states: left/right picks the slot. Undo load goes back to before the last load." : g_stateMsg;
+		}
+		else if (g_menuSel == MI_Graphics)
 			v.note = "Accurate turns off GPU shortcuts that can make textures flicker. It is a little slower.";
 		else if (g_menuSel == MI_AudioBuffer)
 			v.note = "Crackling sound: make it larger. A smaller buffer means less delay.";
@@ -582,6 +646,21 @@ namespace
 		case MI_Graphics:
 			g_set.graphics = g_set.graphics == "accurate" ? "fast" : "accurate";
 			ini_set(g_tid + ".graphics", g_set.graphics);
+			break;
+		case MI_StateSlot:
+			g_stateSlot = dir == 0 ? (g_stateSlot + 1) % SaveState::kNumSlots : std::clamp(g_stateSlot + dir, 0, SaveState::kNumSlots - 1);
+			break;
+		case MI_SaveState:
+			if (dir == 0)
+				state_run(true, g_stateSlot);
+			break;
+		case MI_LoadState:
+			if (dir == 0)
+				state_run(false, g_stateSlot);
+			break;
+		case MI_UndoLoad:
+			if (dir == 0)
+				state_run(false, SaveState::kUndoSlot);
 			break;
 		case MI_Restart:
 			if (dir == 0)
@@ -946,7 +1025,7 @@ namespace
 							g_menuSel = (g_menuSel + MI_Count - 1) % MI_Count;
 						else if (dir == 2)
 							g_menuSel = (g_menuSel + 1) % MI_Count;
-						else if (g_menuSel != MI_Restart && g_menuSel != MI_Quit && g_menuSel != MI_Resume)
+						else if (g_menuSel != MI_Restart && g_menuSel != MI_Quit && g_menuSel != MI_Resume && g_menuSel != MI_SaveState && g_menuSel != MI_LoadState && g_menuSel != MI_UndoLoad)
 							menu_change(dir == 3 ? -1 : 1);
 						menu_publish();
 					}

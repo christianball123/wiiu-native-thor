@@ -358,9 +358,10 @@ edit("src/audio/CMakeLists.txt", "audio stretch source",
 		AudioStretch.h
 """)
 edit("src/audio/CubebAPI.h", "audio stretch member",
-     """	std::vector<uint8> m_buffer;
-	static long data_cb(""", """	std::vector<uint8> m_buffer;
+     """	bool m_wasUnderrun = false;
+	static long data_cb(""", """	bool m_wasUnderrun = false;
 	class AudioStretch* m_stretch = nullptr; // Wii U Native for Linux
+	std::vector<uint8> m_stretchQueue;       // the sound the stretcher has taken from the ring, not played yet
 	static long data_cb(""")
 edit("src/audio/CubebAPI.cpp", "audio stretch include",
      """#include "CubebAPI.h"
@@ -370,15 +371,27 @@ edit("src/audio/CubebAPI.cpp", "audio stretch include",
 #include <atomic>
 """)
 edit("src/audio/CubebAPI.cpp", "audio stretch in the callback",
-     """	std::unique_lock lock(thisptr->m_mutex);
-	if (thisptr->m_buffer.empty())
+     """	size_t copied = 0;
+	bool recoverFadeIn = false;
 	{
-		// we got no data, just write silence""", """	std::unique_lock lock(thisptr->m_mutex);
-	// Wii U Native for Linux: stretched playback (AudioStretch.h)
+		std::unique_lock lock(thisptr->m_mutex);""", """	// Wii U Native for Linux: stretched playback (AudioStretch.h): the ring's sound goes to the stretcher's queue
 	if (thisptr->m_stretch && thisptr->m_bitsPerSample == 16 && AudioStretch::IsEnabled())
 	{
+		std::unique_lock lock(thisptr->m_mutex);
+		const size_t cap = thisptr->m_buffer.size();
+		if (thisptr->m_bufferedBytes > 0 && cap > 0)
+		{
+			const size_t n = thisptr->m_bufferedBytes;
+			const size_t firstPart = std::min(n, cap - thisptr->m_readPos);
+			const uint8* base = thisptr->m_buffer.data();
+			thisptr->m_stretchQueue.insert(thisptr->m_stretchQueue.end(), base + thisptr->m_readPos, base + thisptr->m_readPos + firstPart);
+			if (n > firstPart)
+				thisptr->m_stretchQueue.insert(thisptr->m_stretchQueue.end(), base, base + (n - firstPart));
+			thisptr->m_readPos = (thisptr->m_readPos + n) % cap;
+			thisptr->m_bufferedBytes = 0;
+		}
 		const uint32 target = std::max<uint32>(thisptr->GetAudioDelay(), 4) * thisptr->m_samplesPerBlock;
-		const uint32 silent = thisptr->m_stretch->Process(thisptr->m_buffer, (int16_t*)outputbuffer, (uint32)nframes, target);
+		const uint32 silent = thisptr->m_stretch->Process(thisptr->m_stretchQueue, (int16_t*)outputbuffer, (uint32)nframes, target);
 		lock.unlock();
 		if (silent)
 		{
@@ -387,9 +400,10 @@ edit("src/audio/CubebAPI.cpp", "audio stretch in the callback",
 		}
 		return nframes;
 	}
-	if (thisptr->m_buffer.empty())
+	size_t copied = 0;
+	bool recoverFadeIn = false;
 	{
-		// we got no data, just write silence""")
+		std::unique_lock lock(thisptr->m_mutex);""")
 edit("src/audio/CubebAPI.cpp", "audio stretch create",
      """	uint32 latency = 1;
 	cubeb_get_min_latency(s_context, &output_params, &latency);
@@ -410,9 +424,21 @@ edit("src/audio/CubebAPI.cpp", "audio stretch free",
 }""")
 
 edit("src/audio/CubebAPI.cpp", "audio stretch queue target",
-     """	return m_buffer.size() < GetAudioDelay() * m_bytesPerBlock;""",
-     """	const uint32 blocks = (m_stretch && AudioStretch::IsEnabled()) ? std::max<uint32>(GetAudioDelay(), 8) : GetAudioDelay();
-	return m_buffer.size() < blocks * m_bytesPerBlock;""")
+     """	return m_bufferedBytes < GetAudioDelay() * m_bytesPerBlock;""",
+     """	if (m_stretch && AudioStretch::IsEnabled())
+		return m_bufferedBytes + m_stretchQueue.size() < std::max<uint32>(GetAudioDelay(), 8) * m_bytesPerBlock;
+	return m_bufferedBytes < GetAudioDelay() * m_bytesPerBlock;""")
+edit("src/audio/CubebAPI.cpp", "audio stretch queue limit",
+     """	if (cap < m_bufferedBytes + m_bytesPerBlock)
+	{""", """	if (cap < m_bufferedBytes + m_stretchQueue.size() + m_bytesPerBlock)
+	{""")
+edit("src/audio/CubebAPI.cpp", "audio stretch flush",
+     """	m_bufferedBytes = 0;
+	m_wasUnderrun = false;
+}""", """	m_bufferedBytes = 0;
+	m_wasUnderrun = false;
+	m_stretchQueue.clear();
+}""")
 
 # ---- 6b3. present mode on Linux: Mailbox (the GPU thread never waits for the display), else Immediate, else FIFO; logged ----
 edit("src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp", "present mode fallbacks",
